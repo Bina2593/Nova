@@ -1471,6 +1471,10 @@ public class LocaleController {
     }
 
     private String getStringInternal(String key, String fallback, int res) {
+        // Nova: the app is never titled with the upstream name, whatever a cloud language pack says
+        if ((res != 0 && (res == R.string.AppName || res == R.string.AppNameBeta)) || "AppName".equals(key) || "AppNameBeta".equals(key)) {
+            return res == R.string.AppNameBeta || "AppNameBeta".equals(key) ? "Nova Beta" : "Nova";
+        }
         final String value = getStringV2(key, res, fallback);
         if (value == null) {
             return "LOC_ERR:" + key;
