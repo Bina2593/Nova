@@ -7,9 +7,27 @@ on:
 
 concurrency:
   group: nova-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  secrets:
+    name: Check NOVA_API_ID / NOVA_API_HASH secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check api_id / api_hash secrets
+        env:
+          NOVA_API_ID: ${{ secrets.NOVA_API_ID }}
+          NOVA_API_HASH: ${{ secrets.NOVA_API_HASH }}
+        run: |
+          missing=""
+          [ -z "$NOVA_API_ID" ] && missing="$missing NOVA_API_ID"
+          [ -z "$NOVA_API_HASH" ] && missing="$missing NOVA_API_HASH"
+          if [ -n "$missing" ]; then
+            echo "::error title=Missing secrets::Repository secret(s)$missing not set. Add them under Settings > Secrets and variables > Actions (values from https://my.telegram.org > API development tools), then re-run this workflow. No APK is published without them."
+            exit 1
+          fi
+          echo "api_id / api_hash secrets are present."
+
   apk:
     name: Build Nova APK (arm64-v8a, afat release)
     runs-on: ubuntu-latest
@@ -24,19 +42,13 @@ jobs:
       CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,file_macro
       CCACHE_BASEDIR: ${{ github.workspace }}
     steps:
-      - name: Check api_id / api_hash secrets
+      - name: Note secrets state
+        id: keys
         env:
           NOVA_API_ID: ${{ secrets.NOVA_API_ID }}
           NOVA_API_HASH: ${{ secrets.NOVA_API_HASH }}
         run: |
-          missing=""
-          [ -z "$NOVA_API_ID" ] && missing="$missing NOVA_API_ID"
-          [ -z "$NOVA_API_HASH" ] && missing="$missing NOVA_API_HASH"
-          if [ -n "$missing" ]; then
-            echo "::error title=Missing secrets::Repository secret(s)$missing not set. Add them under Settings > Secrets and variables > Actions (values from https://my.telegram.org > API development tools), then re-run this workflow."
-            exit 1
-          fi
-          echo "api_id / api_hash secrets are present."
+          if [ -n "$NOVA_API_ID" ] && [ -n "$NOVA_API_HASH" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "::warning::api secrets missing: this run only compiles (and warms the native cache); no APK is published."; fi
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,6 +56,7 @@ jobs:
           fetch-depth: 1
 
       - name: Inject api_id / api_hash into BuildVars
+        if: steps.keys.outputs.present == 'true'
         env:
           NOVA_API_ID: ${{ secrets.NOVA_API_ID }}
           NOVA_API_HASH: ${{ secrets.NOVA_API_HASH }}
@@ -121,6 +134,7 @@ jobs:
           key: nova-ccache-${{ runner.os }}-${{ github.run_id }}
 
       - name: Collect APK
+        if: steps.keys.outputs.present == 'true'
         run: |
           mkdir -p out
           apk=$(find TMessagesProj_App/build/outputs/apk -name '*.apk' | head -1)
@@ -129,9 +143,16 @@ jobs:
           ls -la out
 
       - name: Upload APK
+        if: steps.keys.outputs.present == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Nova-apk
           path: out/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Fail without api secrets
+        if: steps.keys.outputs.present != 'true'
+        run: |
+          echo "::error title=Missing secrets::The build compiled, but NOVA_API_ID / NOVA_API_HASH are not set, so no APK was published."
+          exit 1
