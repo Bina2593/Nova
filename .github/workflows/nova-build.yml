@@ -54,6 +54,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          submodules: recursive
 
       - name: Inject api_id / api_hash into BuildVars
         if: steps.keys.outputs.present == 'true'
