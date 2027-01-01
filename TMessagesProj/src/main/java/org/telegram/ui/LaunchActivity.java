@@ -733,6 +733,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
         AndroidUtilities.enableEdgeToEdge(this);
 
+        if (savedInstanceState == null) {
+            // Nova: the liquid-glass start screen on a cold launch
+            org.telegram.ui.Nova.NovaStartView.maybeShow(this, getIntent());
+        }
+
         BackupAgent.requestBackup();
 
         RestrictedLanguagesSelectActivity.checkRestrictedLanguages(false);

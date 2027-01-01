@@ -86,6 +86,7 @@ import org.telegram.ui.Components.chat.ViewPositionWatcher;
 import org.telegram.ui.Components.glass.GlassTabView;
 import org.telegram.ui.Stories.recorder.HintView2;
 import org.telegram.ui.Wallet.WalletActivity;
+import org.telegram.ui.Nova.NovaDock;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -148,6 +149,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
 
     private IUpdateLayout updateLayout;
+
+    /** Nova: the liquid-glass dock that replaces the stock tab bar. */
+    private NovaDock novaDock;
 
     private UpdateLayoutWrapper updateLayoutWrapper;
     private FrameLayout tabsViewWrapper;
@@ -454,6 +458,16 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsViewWrapper.setClipToPadding(false);
         contentView.addView(tabsViewWrapper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
 
+        // Nova: our dock on the same glass, in place of the stock tabs
+        novaDock = new NovaDock(context, this, resourceProvider);
+        final BlurredBackgroundDrawable novaDockBackground = iBlur3FactoryGlass.create(novaDock.getBar(), BlurredBackgroundProviderImpl.mainTabs(resourceProvider));
+        novaDockBackground.setRadius(dp(DialogsActivity.MAIN_TABS_HEIGHT / 2f));
+        novaDockBackground.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN - 0.334f));
+        novaDock.getBar().setBackground(novaDockBackground);
+        novaDock.attach(contentView, tabsViewWrapper);
+        novaDock.onPagerPosition(viewPager.getCurrentPosition(), false);
+        tabsView.setVisibility(View.GONE);
+
         updateLayoutWrapper = new UpdateLayoutWrapper(context);
         contentView.addView(updateLayoutWrapper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
 
@@ -473,6 +487,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
 
         final int unreadCount = MessagesStorage.getInstance(currentAccount).getMainUnreadCount();
+        if (novaDock != null) {
+            novaDock.setUnreadCount(unreadCount);
+        }
         if (unreadCount > 0) {
             final String unreadCountFmt = LocaleController.formatNumber(unreadCount, ',');
             tabs[INDEX_CHATS].setCounter(unreadCountFmt, false, animated);
@@ -857,6 +874,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     public boolean onBackPressed(boolean invoked) {
+        if (novaDock != null && novaDock.isOpen()) {
+            if (invoked) {
+                novaDock.collapse(true);
+            }
+            return false;
+        }
         final boolean result = super.onBackPressed(invoked);
         if (result) {
             final int startPosition = getStartPosition();
@@ -938,6 +961,54 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             GlassTabView tab = tabs[a];
             tab.setSelected(indexToPosition(a) == position, animated);
         }
+        if (novaDock != null) {
+            novaDock.onPagerPosition(position, animated);
+        }
+    }
+
+    /* Nova dock hooks */
+
+    public int novaPositionChats() {
+        return positionChats();
+    }
+
+    public int novaPositionNewsOrContacts() {
+        return positionNewsOrContacts();
+    }
+
+    public int novaPositionSettingsOrCalls() {
+        return POSITION_CALLS_OR_SETTINGS;
+    }
+
+    public int novaPositionProfile() {
+        return POSITION_PROFILE;
+    }
+
+    public boolean novaNewsTabShown() {
+        return newsTabShown;
+    }
+
+    public boolean novaCallsTabShown() {
+        return callsTabShown;
+    }
+
+    public void novaOpenFolder(int folderId) {
+        openFolder(folderId);
+    }
+
+    public void novaScrollToPosition(int position) {
+        if (viewPager == null || viewPager.isManualScrolling() || viewPager.isTouch()) {
+            return;
+        }
+        if (viewPager.getCurrentPosition() == position) {
+            final BaseFragment fragment = getCurrentVisibleFragment();
+            if (fragment instanceof MainTabsActivity.TabFragmentDelegate) {
+                ((MainTabsActivity.TabFragmentDelegate) fragment).onParentScrollToTop();
+            }
+            return;
+        }
+        selectTab(position, true);
+        viewPager.scrollToPosition(position);
     }
 
     public void setGestureSelectedOverride(float animatedPosition, boolean allow) {
@@ -1210,6 +1281,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     @Override
     public void onFragmentDestroy() {
         destroyed = true;
+        if (novaDock != null) {
+            novaDock.destroy();
+        }
         Bulletin.removeDelegate(this);
         Bulletin.removeDelegate(contentView);
 
@@ -1261,6 +1335,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView.setEnabled(factor > 1);
         tabsView.setAlpha(factor);
         tabsView.setVisibility(factor > 0 ? View.VISIBLE : View.GONE);
+        if (novaDock != null) {
+            tabsView.setVisibility(View.GONE);
+            novaDock.setVisibilityFactor(factor);
+        }
     }
 
     @Override
@@ -1326,6 +1404,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private boolean accountSwitchHintShown;
 
     private void showAccountChangeHint() {
+        if (novaDock != null) {
+            return; // Nova: the stock tab the hint points at is hidden
+        }
         if (accountSwitchHintShown || UserConfig.getActivatedAccountsCount() < 2) return;
 
         if (accountSwitchHint == null && HintsController.Hint.AccountSwitchHint.show()) {
