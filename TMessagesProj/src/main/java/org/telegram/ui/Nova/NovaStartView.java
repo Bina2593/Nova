@@ -53,7 +53,7 @@ public class NovaStartView extends View {
 
     private static boolean shownInProcess;
 
-    /** Shows the start screen over the activity on a cold launcher start. */
+    /** Shows the start screen over the activity on the first cold launcher start after install. */
     public static void maybeShow(Activity activity, Intent intent) {
         if (shownInProcess || activity == null) {
             return;
@@ -68,6 +68,12 @@ public class NovaStartView extends View {
             }
         }
         shownInProcess = true;
+        // Only on the very first launch after install: later cold starts go straight to the chats.
+        final android.content.SharedPreferences prefs = activity.getSharedPreferences("nova_ui", Activity.MODE_PRIVATE);
+        if (prefs.getBoolean("start_seen", false)) {
+            return;
+        }
+        prefs.edit().putBoolean("start_seen", true).apply();
         try {
             final ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
             final NovaStartView view = new NovaStartView(activity);
