@@ -1,0 +1,25 @@
+name: Publish APK
+on:
+  push:
+    branches: [apk-release]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Nova-apk
+          run-id: 53207628341
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apk
+      - name: Create prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la apk
+          f=$(ls apk/*.apk | head -1)
+          cp "$f" Nova-redesign-preview.apk
+          gh release create nova-redesign-preview Nova-redesign-preview.apk --repo "$GITHUB_REPOSITORY" --prerelease --target apk-release --title "Nova redesign preview" --notes "Test build of the redesign (run 53207628341)."
