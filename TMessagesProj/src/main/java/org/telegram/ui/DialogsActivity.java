@@ -3391,6 +3391,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         searchItem.setSearchFieldHint(getString(R.string.Search));
         searchItem.setContentDescription(getString(R.string.Search));
+        novaStyleSearchPill();
         if (onlySelect) {
             actionBar.setBackButtonImage(R.drawable.ic_ab_back);
             if (initialDialogsType == DIALOGS_TYPE_BOT_SELECT_VERIFY) {
@@ -3455,9 +3456,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 // a new drawable (also when the view is recreated after a theme switch made elsewhere): remember its tint, the
                 // theme hook only recolors when the color differs from the last one applied
                 logoDrawable.setColorFilter(lastLogoDrawableColor = getThemedColor(Theme.key_telegram_color_dialogsLogo), PorterDuff.Mode.MULTIPLY);
-                SpannableStringBuilder ssb = new SpannableStringBuilder(getString(R.string.AppName));
-                ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                actionBar.setTitle(ssb, statusDrawable);
+                if (novaLargeTitleAllowed()) {
+                    // Nova: a large, bold "Chats" heading instead of the logo
+                    actionBar.novaLargeTitle = true;
+                    actionBar.setTitle(getString(R.string.Chats), statusDrawable);
+                    if (actionBar.getTitleTextView() != null) {
+                        actionBar.getTitleTextView().setTypeface(AndroidUtilities.bold());
+                    }
+                } else {
+                    SpannableStringBuilder ssb = new SpannableStringBuilder(getString(R.string.AppName));
+                    ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    actionBar.setTitle(ssb, statusDrawable);
+                }
                 updateStatus(UserConfig.getInstance(currentAccount).getCurrentUser(), false);
             }
             if (folderId == 0) {
@@ -7920,6 +7930,26 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
             });
         }
+    }
+
+    private boolean novaLargeTitleAllowed() {
+        return org.telegram.ui.Nova.NovaTheme.ENABLED && !onlySelect && !inPreviewMode && initialDialogsType == DIALOGS_TYPE_DEFAULT && searchString == null;
+    }
+
+    /** Nova: the search button becomes a wide glass pill that reads "Search". */
+    private void novaStyleSearchPill() {
+        if (searchItem == null || !novaLargeTitleAllowed()) {
+            return;
+        }
+        final ViewGroup.LayoutParams lp = searchItem.getLayoutParams();
+        if (lp != null) {
+            lp.width = dp(112);
+            searchItem.setLayoutParams(lp);
+        }
+        if (searchItem.getIconView() != null) {
+            searchItem.getIconView().setPadding(dp(64), 0, dp(4), 0);
+        }
+        searchItem.setBackground(new org.telegram.ui.Nova.NovaGlassPillDrawable(getString(R.string.Search)));
     }
 
     /* Nova: pinned tiles act like the rows they replace */
