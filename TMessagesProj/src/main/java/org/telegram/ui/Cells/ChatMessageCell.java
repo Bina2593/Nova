@@ -25724,6 +25724,54 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         );
     }
 
+    private Paint novaGlowPaint;
+    private long novaGlowKey = Long.MIN_VALUE;
+    private int novaGlowColor;
+
+    /** Nova: a soft colored glow under photos, tinted with the photo's own average color. */
+    private void drawNovaPhotoGlow(Canvas canvas) {
+        if (!org.telegram.ui.Nova.NovaTheme.ENABLED || currentMessageObject == null || currentMessageObject.type != MessageObject.TYPE_PHOTO
+            || currentMessageObject.needDrawBluredPreview() || isRoundVideo || Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        final float w = photoImage.getImageWidth(), h = photoImage.getImageHeight();
+        if (w < dp(48) || h < dp(48)) {
+            return;
+        }
+        final android.graphics.Bitmap bitmap = photoImage.getBitmap();
+        if (bitmap == null || bitmap.isRecycled()) {
+            return;
+        }
+        final long key = ((long) currentMessageObject.getId() << 20) ^ System.identityHashCode(bitmap);
+        if (key != novaGlowKey) {
+            novaGlowKey = key;
+            int color = org.telegram.ui.Nova.NovaTheme.accent();
+            try {
+                final android.graphics.Bitmap one = bitmap.getConfig() == android.graphics.Bitmap.Config.HARDWARE ? null : android.graphics.Bitmap.createScaledBitmap(bitmap, 1, 1, true);
+                if (one != null) {
+                    color = one.getPixel(0, 0) | 0xFF000000;
+                }
+                final float[] hsv = new float[3];
+                Color.colorToHSV(color, hsv);
+                hsv[1] = Math.min(1f, hsv[1] * 1.35f + 0.15f);
+                hsv[2] = Math.max(0.55f, hsv[2]);
+                color = Color.HSVToColor(hsv);
+            } catch (Throwable ignore) {
+            }
+            novaGlowColor = color;
+        }
+        if (novaGlowPaint == null) {
+            novaGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        }
+        final float a = photoImage.getAlpha();
+        novaGlowPaint.setColor(org.telegram.ui.Nova.NovaTheme.withAlpha(novaGlowColor, 0.01f));
+        novaGlowPaint.setShadowLayer(dp(14), 0, dp(7), org.telegram.ui.Nova.NovaTheme.withAlpha(novaGlowColor, 0.55f * a));
+        final float inset = dp(6);
+        AndroidUtilities.rectTmp.set(photoImage.getImageX() + inset, photoImage.getImageY() + inset, photoImage.getImageX2() - inset, photoImage.getImageY2() - inset);
+        final float r = dp(16);
+        canvas.drawRoundRect(AndroidUtilities.rectTmp, r, r, novaGlowPaint);
+    }
+
     protected boolean drawPhotoImage(Canvas canvas) {
         final RoundVideoRenderer shaped = updateRoundVideoRenderer();
         photoImage.setBitmapPainter(shaped != null ? roundVideoPainter : null);
@@ -25752,6 +25800,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 }
             }
         }
+        drawNovaPhotoGlow(canvas);
         final boolean drawn = photoImage.draw(canvas);
         if (documentAttachType == DOCUMENT_ATTACH_TYPE_VIDEO && autoPlayingMedia && currentMessageObject != null
             && currentMessageObject.isVideo() && !isRoundVideo && !currentMessageObject.isGif()
