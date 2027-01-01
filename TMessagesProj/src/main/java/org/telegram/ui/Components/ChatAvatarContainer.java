@@ -491,7 +491,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         }
         final float left = Math.max(0, (avatarImageView.getVisibility() == VISIBLE ? avatarImageView.getLeft() : titleTextView.getLeft()) - dp(5));
         float right = titleTextView.getLeft() + textW + dp(18) + dp(16) * typing;
-        right = Math.min(right, getWidth());
+        right = Math.min(right, getWidth() - dp(1)); // keep the rim inside the view so it is not clipped
         if (right - left < h) {
             right = left + h;
         }
