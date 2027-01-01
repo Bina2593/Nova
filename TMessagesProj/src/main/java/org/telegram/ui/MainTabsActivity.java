@@ -459,12 +459,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         contentView.addView(tabsViewWrapper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
 
         // Nova: our dock on the same glass, in place of the stock tabs
+        // Nova: one floating glass pill that morphs into a panel, in place of the stock tabs
         novaDock = new NovaDock(context, this, resourceProvider);
-        final BlurredBackgroundDrawable novaDockBackground = iBlur3FactoryGlass.create(novaDock.getBar(), BlurredBackgroundProviderImpl.mainTabs(resourceProvider));
-        novaDockBackground.setRadius(dp(DialogsActivity.MAIN_TABS_HEIGHT / 2f));
-        novaDockBackground.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN - 0.334f));
-        novaDock.getBar().setBackground(novaDockBackground);
         novaDock.attach(contentView, tabsViewWrapper);
+        final BlurredBackgroundDrawable novaDockGlass = iBlur3FactoryGlass.create(novaDock.getView(), BlurredBackgroundProviderImpl.mainTabs(resourceProvider));
+        novaDockGlass.setRadius(dp(30));
+        novaDock.setGlass(novaDockGlass);
         novaDock.onPagerPosition(viewPager.getCurrentPosition(), false);
         tabsView.setVisibility(View.GONE);
 
@@ -996,6 +996,15 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         openFolder(folderId);
     }
 
+    public int novaBottomInset() {
+        final int updateLayoutHeight = updateLayoutWrapper != null && updateLayoutWrapper.isUpdateLayoutVisible() ? dp(UpdateLayoutWrapper.HEIGHT) : 0;
+        return navigationBarHeight + updateLayoutHeight;
+    }
+
+    public void novaInvalidateGlass() {
+        blur3_invalidateBlur();
+    }
+
     public void novaScrollToPosition(int position) {
         if (viewPager == null || viewPager.isManualScrolling() || viewPager.isTouch()) {
             return;
@@ -1472,7 +1481,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         final int updateLayoutHeight = updateLayoutWrapper != null && updateLayoutWrapper.isUpdateLayoutVisible() ? dp(UpdateLayoutWrapper.HEIGHT) : 0;
         final int bottom = contentView.getHeight() - navigationBarHeight - updateLayoutHeight - dp(DialogsActivity.MAIN_TABS_MARGIN);
-        final int top = bottom - dp(DialogsActivity.MAIN_TABS_HEIGHT);
+        final int top = bottom - (novaDock != null ? Math.max(dp(DialogsActivity.MAIN_TABS_HEIGHT), novaDock.getGlassHeight()) : dp(DialogsActivity.MAIN_TABS_HEIGHT));
 
         for (int a = 0, N = fragmentsArr.size(); a < N; a++) {
             final BaseFragment fragment = fragmentsArr.valueAt(a).fragment;
@@ -1514,6 +1523,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     private void blur3_updateColors() {
         blur3_updateFadeColors();
+        if (novaDock != null) {
+            novaDock.onThemeChanged();
+        }
         if (tabsViewBackground != null) {
             tabsViewBackground.updateColors();
         }

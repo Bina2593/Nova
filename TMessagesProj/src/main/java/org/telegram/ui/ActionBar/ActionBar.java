@@ -2529,6 +2529,14 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
                 glassDrawable.setBounds(left, t, right, b);
                 if (!doNotDrawCenterGlass) {
                     glassDrawable.draw(canvas);
+                } else {
+                    // Nova: the title is its own island; the glass only comes back for search / selection
+                    final float novaF = Math.max(searchFactor, actionModeFactor);
+                    if (novaF > 0.01f) {
+                        glassDrawable.setAlpha((int) (255 * Math.min(1f, novaF)));
+                        glassDrawable.draw(canvas);
+                        glassDrawable.setAlpha(255);
+                    }
                 }
             }
         }

@@ -1,1105 +1,804 @@
 /*
- * Nova: floating liquid-glass dock, its pull-up panel and the "Updating…" pill.
+ * Nova: the floating liquid-glass dock that morphs into a panel.
  * Part of Nova, a fork of Telegram for Android, licensed under GNU GPL v. 2 or later.
  */
 
 package org.telegram.ui.Nova;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
-import android.animation.ValueAnimator;
-import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
-import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.graphics.drawable.Drawable;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.TextPaint;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
-import android.view.PixelCopy;
 import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
-import android.view.Window;
-import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 
-import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
-import androidx.core.graphics.ColorUtils;
+import androidx.dynamicanimation.animation.DynamicAnimation;
+import androidx.dynamicanimation.animation.FloatValueHolder;
+import androidx.dynamicanimation.animation.SpringAnimation;
+import androidx.dynamicanimation.animation.SpringForce;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLog;
-import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
-import org.telegram.messenger.Utilities;
-import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.messenger.UserConfig;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
-import org.telegram.ui.Components.CubicBezierInterpolator;
+import org.telegram.ui.CallLogActivity;
+import org.telegram.ui.ChannelCreateActivity;
+import org.telegram.ui.ChatActivity;
+import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.ContactsActivity;
+import org.telegram.ui.DialogsActivity;
+import org.telegram.ui.GroupCreateActivity;
 import org.telegram.ui.MainTabsActivity;
 import org.telegram.ui.SettingsActivity;
 
 /**
- * The Nova dock: five items (Chats, Contacts, News, Settings, Profile) on the same glass as the start dome.
- * Tap switches screens; pulling the dock up on an item grows it into a glass panel (at most ~43% of the
- * screen height) with quick content for that item. It also owns the "Updating…" pill that drops into
- * the dock once the connection is up.
+ * One floating frosted-glass pill at the bottom of the main screen: Chats, Contacts, Calls, Settings and
+ * Compose. A soft glass blob marks the current page and slides between icons on a spring. While the finger is
+ * on the pill a liquid lens follows it and magnifies / refracts the icons (Android 13+).
+ *
+ * Long-press the pill or drag it up and it morphs — one shape, its width, height and corner radius driven by
+ * one spring — into a large rounded glass panel with quick actions. Drag / fling it down, tap outside or press
+ * Back and it melts back into the pill. The glass itself is Telegram's liquid-glass material (real refraction
+ * of what is under it on 13+, blur on 12, tint below), with Nova's iridescent rim over it.
  */
-public class NovaDock implements NotificationCenter.NotificationCenterDelegate {
+public class NovaDock {
 
     public static final int ITEM_CHATS = 0;
     public static final int ITEM_CONTACTS = 1;
-    public static final int ITEM_NEWS = 2;
+    public static final int ITEM_CALLS = 2;
     public static final int ITEM_SETTINGS = 3;
-    public static final int ITEM_PROFILE = 4;
-    public static final int ITEMS_COUNT = 5;
+    public static final int ITEM_COMPOSE = 4;
+    private static final int ITEMS = 5;
+    private static final int[] ICONS = {R.drawable.msg_discussion, R.drawable.msg_contacts, R.drawable.msg_calls, R.drawable.msg_settings, R.drawable.msg_edit};
 
-    private static final String[] LABELS = {"Chats", "Contacts", "News", "Settings", "Profile"};
-    private static final int[] ICONS = {R.drawable.msg_discussion, R.drawable.msg_contacts, R.drawable.msg_channel, R.drawable.msg_settings, R.drawable.msg_openprofile};
+    private static final int ACT_MESSAGE = 0, ACT_GROUP = 1, ACT_CHANNEL = 2, ACT_SAVED = 3, ACT_ARCHIVE = 4, ACT_CONTACTS = 5, ACT_CALLS = 6, ACT_SETTINGS = 7;
+    private static final int[] ACT_ICONS = {R.drawable.msg_edit, R.drawable.msg_groups_create, R.drawable.msg_channel_create, R.drawable.msg_saved, R.drawable.msg_archive, R.drawable.msg_contacts, R.drawable.msg_calls, R.drawable.msg_settings};
+    private static final int[] ACT_LABELS = {R.string.NewMessageTitle, R.string.NewGroup, R.string.NewChannel, R.string.SavedMessages, R.string.ArchivedChats, R.string.Contacts, R.string.Calls, R.string.Settings};
 
-    static final int BAR_HEIGHT_DP = 72;   // same band as the stock tabs
-    static final int BAR_PADDING_DP = 8;   // the glass capsule sits inside this padding
-    static final int BAR_MAX_WIDTH_DP = 360;
+    private static final float PILL_H_DP = 60;
+    private static final float PILL_MAX_W_DP = 372;
+    private static final float PANEL_H_DP = 292;
+    private static final float PANEL_MAX_W_DP = 420;
 
     final MainTabsActivity fragment;
-    final Theme.ResourcesProvider resourcesProvider;
     final Context context;
     final int currentAccount;
+    private final DockView view;
+    private BlurredBackgroundDrawable glass;
 
-    private final BarView bar;
-    private final PanelView panel;
-    private final PillView pill;
-    private FrameLayout contentView;
-
-    private int selectedItem = ITEM_CHATS;
-    private float visibilityFactor = 1f;
-    private float dockReveal = 1f;
+    private int selected = ITEM_CHATS;
     private int unreadCount;
+    private float visibility = 1f;
 
-    // panel state
-    private float panelHeight;       // px, includes the capsule
-    private int panelItem = -1;
-    private float pullBase;
-    private ValueAnimator panelAnimator;
-    private Bitmap backdrop;
-    private final RectF capsule = new RectF();
-
-    // pill state
-    private static final int PILL_NONE = 0, PILL_TOP = 1, PILL_DROPPING = 2;
-    private int pillState = PILL_NONE;
-    private float pillDrop;          // 0..1 drop animation
-    private float pillAppear;        // 0..1 fade-in at the top
-    private ValueAnimator pillAnimator;
-    private boolean destroyed;
-    private final Runnable revealFallback = this::revealDockWithoutPill;
-    private final Runnable showPillDelayed = this::showPillIfStillOffline;
+    // morph: 0 = pill, 1 = panel, driven by a spring
+    private final FloatValueHolder morph = new FloatValueHolder(0f);
+    private final SpringAnimation morphSpring;
+    // the selection blob, in item units
+    private final FloatValueHolder blob = new FloatValueHolder(0f);
+    private final SpringAnimation blobSpring;
+    // the touch lens
+    private final FloatValueHolder lens = new FloatValueHolder(0f);
+    private final SpringAnimation lensSpring;
+    private float lensX;
 
     public NovaDock(Context context, MainTabsActivity fragment, Theme.ResourcesProvider resourcesProvider) {
         this.context = context;
         this.fragment = fragment;
-        this.resourcesProvider = resourcesProvider;
         this.currentAccount = fragment.getCurrentAccount();
-        bar = new BarView(context);
-        panel = new PanelView(context);
-        pill = new PillView(context);
+        view = new DockView(context);
+
+        morphSpring = new SpringAnimation(morph);
+        morphSpring.setSpring(new SpringForce(0f).setStiffness(520f).setDampingRatio(0.74f));
+        morphSpring.setMinimumVisibleChange(DynamicAnimation.MIN_VISIBLE_CHANGE_SCALE);
+        morphSpring.addUpdateListener((a, v, vel) -> onMorphChanged());
+        morphSpring.addEndListener((a, canceled, v, vel) -> onMorphChanged());
+
+        blobSpring = new SpringAnimation(blob);
+        blobSpring.setSpring(new SpringForce(0f).setStiffness(620f).setDampingRatio(0.62f));
+        blobSpring.setMinimumVisibleChange(0.002f);
+        blobSpring.addUpdateListener((a, v, vel) -> view.invalidate());
+
+        lensSpring = new SpringAnimation(lens);
+        lensSpring.setSpring(new SpringForce(0f).setStiffness(700f).setDampingRatio(0.6f));
+        lensSpring.setMinimumVisibleChange(DynamicAnimation.MIN_VISIBLE_CHANGE_SCALE);
+        lensSpring.addUpdateListener((a, v, vel) -> view.invalidate());
     }
 
-    /** The view that carries the glass background (the Telegram glass drawable is set on it by MainTabsActivity). */
-    public View getBar() {
-        return bar;
+    /** The view the glass drawable is created for. */
+    public View getView() {
+        return view;
     }
 
-    /** Puts the bar into the tabs wrapper and the panel and pill into the content view. */
-    public void attach(FrameLayout contentView, FrameLayout tabsWrapper) {
-        this.contentView = contentView;
-        tabsWrapper.addView(bar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(BAR_HEIGHT_DP), android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL));
-        int wrapperIndex = contentView.indexOfChild(tabsWrapper);
-        if (wrapperIndex < 0) {
-            wrapperIndex = contentView.getChildCount();
+    public void setGlass(BlurredBackgroundDrawable glass) {
+        this.glass = glass;
+        if (glass != null) {
+            glass.setCallback(view);
         }
-        panel.setVisibility(View.GONE);
-        contentView.addView(panel, wrapperIndex, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        contentView.addView(pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        view.invalidate();
+    }
 
-        NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.didUpdateConnectionState);
-        NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.storiesListUpdated);
-
-        final int state = ConnectionsManager.getInstance(currentAccount).getConnectionState();
-        if (state != ConnectionsManager.ConnectionStateConnected) {
-            pillState = PILL_TOP;
-            pillAppear = 1f;
-            dockReveal = 0f;
-            AndroidUtilities.runOnUIThread(revealFallback, 6000);
+    /** Adds the dock over the pages (under the update banner). */
+    public void attach(FrameLayout contentView, View above) {
+        int index = above != null ? contentView.indexOfChild(above) + 1 : contentView.getChildCount();
+        if (index <= 0 || index > contentView.getChildCount()) {
+            index = contentView.getChildCount();
         }
-        applyBarAlpha();
+        contentView.addView(view, index, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     public void destroy() {
-        destroyed = true;
-        NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.didUpdateConnectionState);
-        NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.storiesListUpdated);
-        AndroidUtilities.cancelRunOnUIThread(revealFallback);
-        AndroidUtilities.cancelRunOnUIThread(showPillDelayed);
-        if (panelAnimator != null) {
-            panelAnimator.cancel();
-        }
-        if (pillAnimator != null) {
-            pillAnimator.cancel();
-        }
-        backdrop = null;
+        morphSpring.cancel();
+        blobSpring.cancel();
+        lensSpring.cancel();
     }
 
-    @Override
-    public void didReceivedNotification(int id, int account, Object... args) {
-        if (destroyed) {
-            return;
-        }
-        if (id == NotificationCenter.didUpdateConnectionState) {
-            final int state = ConnectionsManager.getInstance(currentAccount).getConnectionState();
-            if (state == ConnectionsManager.ConnectionStateConnected) {
-                AndroidUtilities.cancelRunOnUIThread(showPillDelayed);
-                if (pillState == PILL_TOP) {
-                    dropPill();
-                }
-            } else if (pillState == PILL_NONE) {
-                AndroidUtilities.cancelRunOnUIThread(showPillDelayed);
-                AndroidUtilities.runOnUIThread(showPillDelayed, 1200);
-            }
-        } else if (id == NotificationCenter.storiesListUpdated) {
-            if (isOpen() && panelItem == ITEM_PROFILE) {
-                rebuildPanelContent();
-            }
-        }
-    }
-
-    /* ---------------- public hooks from MainTabsActivity ---------------- */
-
-    /** The stock tabs' show/hide factor (search, action mode...). */
     public void setVisibilityFactor(float factor) {
-        visibilityFactor = factor;
-        applyBarAlpha();
+        visibility = factor;
         if (factor < 0.5f && isOpen()) {
             collapse(false);
         }
+        view.setVisibility(factor > 0 ? View.VISIBLE : View.GONE);
+        view.invalidate();
     }
 
     public void setUnreadCount(int count) {
         if (unreadCount != count) {
             unreadCount = count;
-            bar.invalidate();
+            view.layerDirty = true;
+            view.invalidate();
         }
     }
 
-    /** The pager moved to a page: the dock highlights its item. */
+    public void onThemeChanged() {
+        view.layerDirty = true;
+        view.rimShader = null;
+        view.invalidate();
+    }
+
+    /** The pager moved: the blob follows. */
     public void onPagerPosition(int position, boolean animated) {
-        final int item;
+        int item = -1;
         if (position == fragment.novaPositionChats()) {
             item = ITEM_CHATS;
-        } else if (position == fragment.novaPositionNewsOrContacts()) {
-            item = fragment.novaNewsTabShown() ? ITEM_NEWS : ITEM_CONTACTS;
+        } else if (position == fragment.novaPositionNewsOrContacts() && !fragment.novaNewsTabShown()) {
+            item = ITEM_CONTACTS;
         } else if (position == fragment.novaPositionSettingsOrCalls()) {
-            item = fragment.novaCallsTabShown() ? -1 : ITEM_SETTINGS;
-        } else if (position == fragment.novaPositionProfile()) {
-            item = ITEM_PROFILE;
-        } else {
-            item = -1;
+            item = fragment.novaCallsTabShown() ? ITEM_CALLS : ITEM_SETTINGS;
         }
         if (item >= 0) {
-            setSelected(item, animated);
+            select(item, animated);
         }
+    }
+
+    private void select(int item, boolean animated) {
+        if (selected == item && (blobSpring.isRunning() || blob.getValue() == item)) {
+            return;
+        }
+        selected = item;
+        view.layerDirty = true;
+        if (animated) {
+            blobSpring.animateToFinalPosition(item);
+        } else {
+            blobSpring.cancel();
+            blob.setValue(item);
+        }
+        view.invalidate();
     }
 
     public boolean isOpen() {
-        return panel.getVisibility() == View.VISIBLE && panelHeight > capsuleHeight() + 0.5f;
+        return morphSpring.getSpring().getFinalPosition() > 0.5f || morph.getValue() > 0.02f;
     }
 
     public void collapse(boolean animated) {
-        if (!animated) {
-            if (panelAnimator != null) {
-                panelAnimator.cancel();
-            }
-            setPanelHeight(capsuleHeight());
-            onCollapsed();
-            return;
-        }
-        animatePanelTo(capsuleHeight(), false, 0);
-    }
-
-    /* ---------------- items ---------------- */
-
-    private void setSelected(int item, boolean animated) {
-        if (selectedItem == item) {
-            return;
-        }
-        selectedItem = item;
-        bar.animateSelection(item, animated);
-    }
-
-    void onItemTap(int item) {
-        if (item < 0 || item >= ITEMS_COUNT) {
-            return;
-        }
-        if (isOpen()) {
-            collapse(true);
-        }
-        switch (item) {
-            case ITEM_CHATS:
-                setSelected(ITEM_CHATS, true);
-                fragment.novaScrollToPosition(fragment.novaPositionChats());
-                break;
-            case ITEM_CONTACTS:
-                if (!fragment.novaNewsTabShown()) {
-                    setSelected(ITEM_CONTACTS, true);
-                    fragment.novaScrollToPosition(fragment.novaPositionNewsOrContacts());
-                } else {
-                    Bundle args = new Bundle();
-                    args.putBoolean("needPhonebook", true);
-                    args.putBoolean("needFinishFragment", false);
-                    present(new ContactsActivity(args));
-                }
-                break;
-            case ITEM_NEWS:
-                if (fragment.novaNewsTabShown()) {
-                    setSelected(ITEM_NEWS, true);
-                    fragment.novaScrollToPosition(fragment.novaPositionNewsOrContacts());
-                } else {
-                    // no News page for this account: the News panel is the news view
-                    expand(ITEM_NEWS);
-                }
-                break;
-            case ITEM_SETTINGS:
-                if (!fragment.novaCallsTabShown()) {
-                    setSelected(ITEM_SETTINGS, true);
-                    fragment.novaScrollToPosition(fragment.novaPositionSettingsOrCalls());
-                } else {
-                    present(new SettingsActivity(new Bundle()));
-                }
-                break;
-            case ITEM_PROFILE:
-                setSelected(ITEM_PROFILE, true);
-                fragment.novaScrollToPosition(fragment.novaPositionProfile());
-                break;
-        }
-    }
-
-    /** Opens a screen from the dock or its panel. */
-    void present(BaseFragment f) {
-        if (f == null) {
-            return;
-        }
-        if (isOpen()) {
-            collapse(true);
-        }
-        try {
-            fragment.presentFragment(f);
-        } catch (Throwable e) {
-            FileLog.e(e);
-        }
-    }
-
-    void openFolder(int folderId) {
-        if (isOpen()) {
-            collapse(true);
-        }
-        setSelected(ITEM_CHATS, true);
-        fragment.novaOpenFolder(folderId);
-    }
-
-    /* ---------------- panel ---------------- */
-
-    private float capsuleHeight() {
-        return AndroidUtilities.dp(BAR_HEIGHT_DP - BAR_PADDING_DP * 2);
-    }
-
-    private float maxPanelHeight() {
-        final int h = contentView != null ? contentView.getHeight() : AndroidUtilities.displaySize.y;
-        float max = Math.max(capsuleHeight() + AndroidUtilities.dp(150), h * 0.43f);
-        updateCapsule();
-        final float limit = capsule.bottom - AndroidUtilities.statusBarHeight - AndroidUtilities.dp(12);
-        if (limit > capsuleHeight()) {
-            max = Math.min(max, limit);
-        }
-        return max;
-    }
-
-    private void updateCapsule() {
-        try {
-            final int[] a = new int[2];
-            final int[] b = new int[2];
-            bar.getLocationInWindow(a);
-            panel.getLocationInWindow(b);
-            final float x = a[0] - b[0];
-            final float y = a[1] - b[1];
-            final float pad = AndroidUtilities.dp(BAR_PADDING_DP);
-            capsule.set(x + pad, y + pad, x + bar.getWidth() - pad, y + bar.getHeight() - pad);
-        } catch (Throwable e) {
-            FileLog.e(e);
-        }
-    }
-
-    private void expand(int item) {
-        beginPull(item);
-        animatePanelTo(maxPanelHeight(), true, 0);
-    }
-
-    void beginPull(int item) {
-        if (item < 0) {
-            item = selectedItem;
-        }
-        if (panelAnimator != null) {
-            panelAnimator.cancel();
-        }
-        final boolean wasOpen = isOpen();
-        if (!wasOpen) {
-            panelHeight = capsuleHeight();
-            panel.setVisibility(View.VISIBLE);
-            captureBackdrop();
-        }
-        if (!wasOpen || panelItem != item) {
-            panelItem = item;
-            rebuildPanelContent();
-        }
-        pullBase = panelHeight;
-    }
-
-    void updatePull(float dy) {
-        final float max = maxPanelHeight();
-        float h = pullBase + dy;
-        if (h > max) {
-            h = max + (h - max) * 0.22f; // rubber band past the top
-        }
-        h = Math.max(capsuleHeight(), h);
-        setPanelHeight(h);
-    }
-
-    void endPull(float velocityY) {
-        final float max = maxPanelHeight();
-        final float min = capsuleHeight();
-        final boolean open;
-        if (velocityY < -AndroidUtilities.dp(700)) {
-            open = true;
-        } else if (velocityY > AndroidUtilities.dp(700)) {
-            open = false;
+        if (animated) {
+            animateMorph(0f, 0f);
         } else {
-            open = panelHeight > min + (max - min) * 0.3f;
+            morphSpring.cancel();
+            morph.setValue(0f);
+            onMorphChanged();
         }
-        animatePanelTo(open ? max : min, open, velocityY);
     }
 
-    private void animatePanelTo(float target, boolean opening, float velocity) {
-        if (panelAnimator != null) {
-            panelAnimator.cancel();
-        }
-        final float from = panelHeight;
-        if (Math.abs(from - target) < 1f) {
-            setPanelHeight(target);
-            if (!opening) {
-                onCollapsed();
-            }
-            return;
-        }
-        panelAnimator = ValueAnimator.ofFloat(0f, 1f);
-        panelAnimator.setDuration(opening ? 460 : 320);
-        panelAnimator.setInterpolator(opening ? new OvershootInterpolator(1.15f) : CubicBezierInterpolator.EASE_OUT_QUINT);
-        panelAnimator.addUpdateListener(a -> setPanelHeight(AndroidUtilities.lerp(from, target, (float) a.getAnimatedValue())));
-        panelAnimator.addListener(new AnimatorListenerAdapter() {
-            private boolean cancelled;
+    public void open() {
+        animateMorph(1f, 0f);
+    }
 
-            @Override
-            public void onAnimationCancel(Animator animation) {
-                cancelled = true;
-            }
+    private void animateMorph(float to, float velocity) {
+        final SpringForce f = morphSpring.getSpring();
+        if (to > 0.5f) {
+            f.setStiffness(430f).setDampingRatio(0.68f);
+        } else {
+            f.setStiffness(560f).setDampingRatio(0.80f);
+        }
+        morphSpring.setStartVelocity(velocity);
+        morphSpring.animateToFinalPosition(to);
+    }
 
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                if (!cancelled && !opening) {
-                    onCollapsed();
+    private void onMorphChanged() {
+        view.invalidate();
+        fragment.novaInvalidateGlass();
+    }
+
+    /** The height of the glass from the bottom of the dock band, for the capture of what is under it. */
+    public int getGlassHeight() {
+        view.computeShape();
+        return (int) Math.ceil(view.shape.height()) + AndroidUtilities.dp(8);
+    }
+
+    /* ---------------- actions ---------------- */
+
+    private void onItemTap(int item) {
+        try {
+            switch (item) {
+                case ITEM_CHATS:
+                    select(ITEM_CHATS, true);
+                    fragment.novaScrollToPosition(fragment.novaPositionChats());
+                    break;
+                case ITEM_CONTACTS:
+                    if (!fragment.novaNewsTabShown()) {
+                        select(ITEM_CONTACTS, true);
+                        fragment.novaScrollToPosition(fragment.novaPositionNewsOrContacts());
+                    } else {
+                        present(new ContactsActivity(new Bundle()));
+                    }
+                    break;
+                case ITEM_CALLS:
+                    if (fragment.novaCallsTabShown()) {
+                        select(ITEM_CALLS, true);
+                        fragment.novaScrollToPosition(fragment.novaPositionSettingsOrCalls());
+                    } else {
+                        present(new CallLogActivity());
+                    }
+                    break;
+                case ITEM_SETTINGS:
+                    if (!fragment.novaCallsTabShown()) {
+                        select(ITEM_SETTINGS, true);
+                        fragment.novaScrollToPosition(fragment.novaPositionSettingsOrCalls());
+                    } else {
+                        present(new SettingsActivity(new Bundle()));
+                    }
+                    break;
+                case ITEM_COMPOSE: {
+                    final Bundle args = new Bundle();
+                    args.putBoolean("destroyAfterSelect", true);
+                    present(new ContactsActivity(args));
+                    break;
                 }
             }
-        });
-        panelAnimator.start();
-    }
-
-    private void setPanelHeight(float h) {
-        panelHeight = h;
-        panel.onHeightChanged();
-        bar.invalidate();
-    }
-
-    private void onCollapsed() {
-        panelHeight = capsuleHeight();
-        panel.setVisibility(View.GONE);
-        panel.removeContent();
-        panelItem = -1;
-        backdrop = null;
-    }
-
-    private void rebuildPanelContent() {
-        View content = null;
-        try {
-            content = NovaPanelContent.build(this, panelItem);
         } catch (Throwable e) {
             FileLog.e(e);
         }
-        panel.setContent(content);
     }
 
-    float panelProgress() {
-        final float min = capsuleHeight();
-        final float max = Math.max(min + 1, maxPanelHeight());
-        return Math.max(0f, Math.min(1f, (panelHeight - min) / (max - min)));
-    }
-
-    private void captureBackdrop() {
-        backdrop = null;
-        if (Build.VERSION.SDK_INT < 26) {
-            return;
-        }
-        final Activity activity = fragment.getParentActivity();
-        if (activity == null || contentView == null || contentView.getWidth() <= 0 || contentView.getHeight() <= 0) {
-            return;
-        }
+    private void onAction(int act) {
+        collapse(true);
         try {
-            Copy26.capture(activity.getWindow(), contentView, bitmap -> {
-                if (destroyed || bitmap == null) {
-                    return;
+            switch (act) {
+                case ACT_MESSAGE: {
+                    final Bundle args = new Bundle();
+                    args.putBoolean("destroyAfterSelect", true);
+                    present(new ContactsActivity(args));
+                    break;
                 }
+                case ACT_GROUP:
+                    present(new GroupCreateActivity(new Bundle()));
+                    break;
+                case ACT_CHANNEL: {
+                    final Bundle args = new Bundle();
+                    args.putInt("step", 0);
+                    present(new ChannelCreateActivity(args));
+                    break;
+                }
+                case ACT_SAVED: {
+                    final Bundle args = new Bundle();
+                    args.putLong("user_id", UserConfig.getInstance(currentAccount).getClientUserId());
+                    present(new ChatActivity(args));
+                    break;
+                }
+                case ACT_ARCHIVE: {
+                    final Bundle args = new Bundle();
+                    args.putInt("folderId", 1);
+                    present(new DialogsActivity(args));
+                    break;
+                }
+                case ACT_CONTACTS:
+                    present(new ContactsActivity(new Bundle()));
+                    break;
+                case ACT_CALLS:
+                    present(new CallLogActivity());
+                    break;
+                case ACT_SETTINGS:
+                    present(new SettingsActivity(new Bundle()));
+                    break;
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+    }
+
+    private void present(BaseFragment f) {
+        if (f != null) {
+            fragment.presentFragment(f);
+        }
+    }
+
+    /* ---------------- the view ---------------- */
+
+    private class DockView extends View {
+
+        final RectF shape = new RectF();
+        final RectF pill = new RectF();
+        final RectF tmp = new RectF();
+        final Paint scrimPaint = new Paint();
+        final Paint tintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint blobPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint lensPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        final NovaGlass glassRim = new NovaGlass();
+        final NovaLens lensShader = new NovaLens();
+        final Matrix rimMatrix = new Matrix();
+        SweepGradient rimShader;
+        boolean rimDark;
+        float rimAngle;
+
+        final Drawable[] icons = new Drawable[ITEMS];
+        final Drawable[] actIcons = new Drawable[ACT_ICONS.length];
+        final String[] actLabels = new String[ACT_LABELS.length];
+        Bitmap layer;
+        boolean layerDirty = true;
+
+        // touch
+        private static final int T_NONE = 0, T_PILL = 1, T_MORPH = 2, T_PANEL = 3, T_OUTSIDE = 4;
+        int touchMode = T_NONE;
+        float downX, downY, downMorph;
+        boolean moved;
+        VelocityTracker velocity;
+        final int touchSlop;
+        int pressedAction = -1;
+        final Runnable longPress = () -> {
+            if (touchMode == T_PILL && !moved) {
                 try {
-                    Utilities.stackBlurBitmap(bitmap, 7);
-                } catch (Throwable e) {
-                    FileLog.e(e);
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                } catch (Exception ignore) {
                 }
-                if (panel.getVisibility() == View.VISIBLE) {
-                    backdrop = bitmap;
-                    panel.invalidate();
-                }
-            });
-        } catch (Throwable e) {
-            FileLog.e(e);
-        }
-    }
-
-    interface BitmapCallback {
-        void onBitmap(Bitmap bitmap);
-    }
-
-    @RequiresApi(26)
-    private static final class Copy26 {
-        static void capture(Window window, View view, BitmapCallback callback) {
-            final int scale = 6;
-            final int w = Math.max(1, view.getWidth() / scale);
-            final int h = Math.max(1, view.getHeight() / scale);
-            final Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            final int[] loc = new int[2];
-            view.getLocationInWindow(loc);
-            final Rect src = new Rect(loc[0], loc[1], loc[0] + view.getWidth(), loc[1] + view.getHeight());
-            PixelCopy.request(window, src, bitmap, result -> callback.onBitmap(result == PixelCopy.SUCCESS ? bitmap : null), new Handler(Looper.getMainLooper()));
-        }
-    }
-
-    /* ---------------- pill ---------------- */
-
-    private void applyBarAlpha() {
-        final float a = visibilityFactor * dockReveal;
-        bar.setAlpha(a);
-        bar.setVisibility(a > 0.01f ? View.VISIBLE : View.INVISIBLE);
-    }
-
-    private void revealDockWithoutPill() {
-        if (destroyed || dockReveal >= 1f) {
-            return;
-        }
-        final float from = dockReveal;
-        final ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
-        a.setDuration(260);
-        a.addUpdateListener(v -> {
-            dockReveal = AndroidUtilities.lerp(from, 1f, (float) v.getAnimatedValue());
-            applyBarAlpha();
-        });
-        a.start();
-    }
-
-    private void showPillIfStillOffline() {
-        if (destroyed || pillState != PILL_NONE) {
-            return;
-        }
-        if (ConnectionsManager.getInstance(currentAccount).getConnectionState() == ConnectionsManager.ConnectionStateConnected) {
-            return;
-        }
-        pillState = PILL_TOP;
-        pillDrop = 0f;
-        if (pillAnimator != null) {
-            pillAnimator.cancel();
-        }
-        pillAnimator = ValueAnimator.ofFloat(0f, 1f);
-        pillAnimator.setDuration(260);
-        pillAnimator.addUpdateListener(v -> {
-            pillAppear = (float) v.getAnimatedValue();
-            pill.invalidate();
-        });
-        pillAnimator.start();
-    }
-
-    private void dropPill() {
-        AndroidUtilities.cancelRunOnUIThread(revealFallback);
-        pillState = PILL_DROPPING;
-        if (pillAnimator != null) {
-            pillAnimator.cancel();
-        }
-        pillAppear = 1f;
-        final float revealFrom = dockReveal;
-        pillAnimator = ValueAnimator.ofFloat(0f, 1f);
-        pillAnimator.setDuration(820);
-        pillAnimator.setInterpolator(null);
-        pillAnimator.addUpdateListener(v -> {
-            pillDrop = (float) v.getAnimatedValue();
-            if (pillDrop > 0.72f) {
-                final float g = (pillDrop - 0.72f) / 0.28f;
-                dockReveal = Math.max(revealFrom, g);
-                applyBarAlpha();
-                bar.setLandingSquash(g);
+                touchMode = T_NONE;
+                lensSpring.animateToFinalPosition(0f);
+                open();
             }
-            pill.invalidate();
-        });
-        pillAnimator.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                pillState = PILL_NONE;
-                pillDrop = 0f;
-                dockReveal = 1f;
-                applyBarAlpha();
-                bar.setLandingSquash(1f);
-                pill.invalidate();
-            }
-        });
-        pillAnimator.start();
-    }
+        };
 
-    /* ---------------- colors ---------------- */
-
-    boolean isDark() {
-        return Theme.isCurrentThemeDark();
-    }
-
-    int textColor() {
-        return Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
-    }
-
-    int secondaryTextColor() {
-        return Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, resourcesProvider);
-    }
-
-    int accentColor() {
-        return Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider);
-    }
-
-    /* ================================================================== */
-
-    /** The dock bar: draws its five items on top of the glass background. */
-    private class BarView extends View {
-
-        private final NovaGlass glass = new NovaGlass();
-        private final Drawable[] icons = new Drawable[ITEMS_COUNT];
-        private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint badgeTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint selPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint selRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-        private final RectF tmp = new RectF();
-
-        private float selPos = ITEM_CHATS;
-        private float selStretch;
-        private ValueAnimator selAnimator;
-        private float landing = 1f;
-
-        private float downX, downY;
-        private int downItem = -1;
-        private boolean dragging;
-        private VelocityTracker velocityTracker;
-        private final int touchSlop;
-
-        BarView(Context context) {
+        DockView(Context context) {
             super(context);
             touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-            for (int i = 0; i < ITEMS_COUNT; i++) {
-                final Drawable d = ContextCompat.getDrawable(context, ICONS[i]);
-                icons[i] = d != null ? d.mutate() : null;
-            }
-            labelPaint.setTextSize(AndroidUtilities.dp(10.5f));
+            rimPaint.setStyle(Paint.Style.STROKE);
+            labelPaint.setTextSize(AndroidUtilities.dp(11.5f));
             labelPaint.setTextAlign(Paint.Align.CENTER);
-            badgeTextPaint.setTextSize(AndroidUtilities.dp(10));
-            badgeTextPaint.setTypeface(AndroidUtilities.bold());
-            badgeTextPaint.setTextAlign(Paint.Align.CENTER);
-            badgeTextPaint.setColor(0xFFFFFFFF);
-            selRimPaint.setStyle(Paint.Style.STROKE);
-            selRimPaint.setStrokeWidth(AndroidUtilities.dpf2(1f));
-            setContentDescription("Nova dock");
+            badgePaint.setColor(NovaTheme.MAGENTA);
+            for (int i = 0; i < ITEMS; i++) {
+                icons[i] = ContextCompat.getDrawable(context, ICONS[i]).mutate();
+            }
+            for (int i = 0; i < ACT_ICONS.length; i++) {
+                actIcons[i] = ContextCompat.getDrawable(context, ACT_ICONS[i]).mutate();
+                actLabels[i] = LocaleController.getString(ACT_LABELS[i]);
+            }
+        }
+
+        float bottomInset() {
+            return fragment.novaBottomInset() + AndroidUtilities.dp(DialogsActivity.MAIN_TABS_MARGIN);
+        }
+
+        void computeShape() {
+            final float w = getWidth(), h = getHeight();
+            final float bottom = h - bottomInset();
+            final float pw = Math.min(w - AndroidUtilities.dp(32), AndroidUtilities.dp(PILL_MAX_W_DP));
+            final float ph = AndroidUtilities.dp(PILL_H_DP);
+            pill.set((w - pw) / 2f, bottom - ph, (w + pw) / 2f, bottom);
+            final float m = Math.max(-0.08f, Math.min(1.08f, morph.getValue()));
+            final float qw = Math.min(w - AndroidUtilities.dp(20), AndroidUtilities.dp(PANEL_MAX_W_DP));
+            final float qh = Math.min(AndroidUtilities.dp(PANEL_H_DP), h * 0.6f);
+            final float sw = AndroidUtilities.lerp(pw, qw, m);
+            // the height leads and the width follows a little later: it reads as liquid, not as a scale
+            final float mh = Math.max(-0.08f, Math.min(1.08f, m * 1.12f - 0.04f));
+            final float sh = AndroidUtilities.lerp(ph, qh, mh);
+            shape.set((w - sw) / 2f, bottom - sh, (w + sw) / 2f, bottom);
+        }
+
+        float radius() {
+            final float m = Math.max(0f, Math.min(1f, morph.getValue()));
+            return AndroidUtilities.lerp(AndroidUtilities.dp(PILL_H_DP) / 2f, AndroidUtilities.dp(34), m);
+        }
+
+        float itemCenter(float i) {
+            final float iw = pill.width() / ITEMS;
+            final float x = pill.left + iw * (i + 0.5f);
+            return LocaleController.isRTL ? pill.left + pill.right - x : x;
+        }
+
+        int itemAt(float x) {
+            final float iw = pill.width() / ITEMS;
+            float lx = LocaleController.isRTL ? pill.left + pill.right - x : x;
+            int i = (int) ((lx - pill.left) / iw);
+            return Math.max(0, Math.min(ITEMS - 1, i));
+        }
+
+        void buildIconLayer() {
+            final int w = (int) Math.ceil(pill.width());
+            final int h = (int) Math.ceil(pill.height());
+            if (w <= 0 || h <= 0) {
+                return;
+            }
+            if (layer == null || layer.getWidth() != w || layer.getHeight() != h) {
+                layer = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                lensShader.setLayer(layer);
+            }
+            layer.eraseColor(Color.TRANSPARENT);
+            final Canvas c = new Canvas(layer);
+            final boolean dark = NovaTheme.isDark();
+            final int normal = dark ? 0xCCF1F0F6 : 0xCC2A2833;
+            final int active = NovaTheme.accent();
+            final float iw = pill.width() / ITEMS;
+            final int size = AndroidUtilities.dp(26);
+            for (int i = 0; i < ITEMS; i++) {
+                final Drawable d = icons[i];
+                final float lx = iw * (i + 0.5f);
+                final float cx = LocaleController.isRTL ? w - lx : lx;
+                d.setColorFilter(new PorterDuffColorFilter(i == selected ? active : normal, PorterDuff.Mode.SRC_IN));
+                d.setBounds((int) (cx - size / 2f), (int) (h / 2f - size / 2f), (int) (cx + size / 2f), (int) (h / 2f + size / 2f));
+                d.draw(c);
+                if (i == ITEM_CHATS && unreadCount > 0) {
+                    c.drawCircle(cx + size * 0.42f, h / 2f - size * 0.38f, AndroidUtilities.dp(4.5f), badgePaint);
+                }
+            }
+            lensShader.setLayer(layer);
+            layerDirty = false;
         }
 
         @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            final int w = Math.min(View.MeasureSpec.getSize(widthMeasureSpec), AndroidUtilities.dp(BAR_MAX_WIDTH_DP));
-            setMeasuredDimension(w, AndroidUtilities.dp(BAR_HEIGHT_DP));
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            layerDirty = true;
         }
 
-        void setLandingSquash(float g) {
-            landing = g;
-            invalidate();
-        }
-
-        void animateSelection(int item, boolean animated) {
-            if (selAnimator != null) {
-                selAnimator.cancel();
-            }
-            if (!animated) {
-                selPos = item;
-                selStretch = 0;
-                invalidate();
-                return;
-            }
-            final float from = selPos;
-            selAnimator = ValueAnimator.ofFloat(0f, 1f);
-            selAnimator.setDuration(420);
-            selAnimator.setInterpolator(new OvershootInterpolator(1.3f));
-            selAnimator.addUpdateListener(a -> {
-                final float t = (float) a.getAnimatedValue();
-                selPos = AndroidUtilities.lerp(from, item, t);
-                selStretch = (float) Math.sin(Math.min(1f, Math.max(0f, t)) * Math.PI) * Math.min(1f, Math.abs(item - from));
-                invalidate();
-            });
-            selAnimator.start();
-        }
-
-        private float itemWidth() {
-            return (rect.width() - AndroidUtilities.dp(8)) / ITEMS_COUNT;
-        }
-
-        private float itemCenterX(float pos) {
-            return rect.left + AndroidUtilities.dp(4) + itemWidth() * (pos + 0.5f);
-        }
-
-        private int itemAt(float x) {
-            final float w = itemWidth();
-            if (w <= 0) {
-                return -1;
-            }
-            final int i = (int) Math.floor((x - rect.left - AndroidUtilities.dp(4)) / w);
-            return Math.max(0, Math.min(ITEMS_COUNT - 1, i));
+        @Override
+        protected boolean verifyDrawable(Drawable who) {
+            return who == glass || super.verifyDrawable(who);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            final float pad = AndroidUtilities.dp(BAR_PADDING_DP);
-            rect.set(pad, pad, getWidth() - pad, getHeight() - pad);
-            final boolean dark = isDark();
+            if (getWidth() <= 0) {
+                return;
+            }
+            computeShape();
+            final boolean dark = NovaTheme.isDark();
+            final float m = morph.getValue();
+            final float mc = Math.max(0f, Math.min(1f, m));
+            final float vis = visibility;
+            if (vis <= 0f) {
+                return;
+            }
 
-            // a squash pulse when the pill lands into the dock
-            final float squash = landing < 1f ? (float) Math.sin(landing * Math.PI) * 0.06f : 0f;
+            // scrim over the pages while the panel is out
+            if (mc > 0.001f) {
+                scrimPaint.setColor(Color.argb((int) ((dark ? 110 : 46) * mc), 8, 6, 20));
+                canvas.drawRect(0, 0, getWidth(), getHeight(), scrimPaint);
+            }
+
+            final float r = radius();
             canvas.save();
-            canvas.scale(1f + squash, 1f - squash * 1.4f, rect.centerX(), rect.bottom);
-
-            if (getBackground() == null) {
-                glass.drawShadow(canvas, rect, rect.height() / 2f, 1f);
-                glass.drawTint(canvas, rect, rect.height() / 2f, dark, 0.9f);
+            if (vis < 1f) {
+                canvas.translate(0, (1f - vis) * AndroidUtilities.dp(40));
+                canvas.scale(0.85f + 0.15f * vis, 0.85f + 0.15f * vis, shape.centerX(), shape.bottom);
             }
-            glass.drawRim(canvas, rect, rect.height() / 2f, dark, 1f);
 
-            // the selection droplet
-            final float iw = itemWidth();
-            final float cx = itemCenterX(selPos);
-            final float selW = iw * 0.94f + selStretch * iw * 0.45f;
-            final float selH = rect.height() - AndroidUtilities.dp(8) - selStretch * AndroidUtilities.dp(4);
-            tmp.set(cx - selW / 2f, rect.centerY() - selH / 2f, cx + selW / 2f, rect.centerY() + selH / 2f);
-            selPaint.setColor(dark ? 0x1FFFFFFF : ColorUtils.setAlphaComponent(accentColor(), 30));
-            canvas.drawRoundRect(tmp, selH / 2f, selH / 2f, selPaint);
-            selRimPaint.setColor(dark ? 0x33FFFFFF : 0x99FFFFFF);
-            canvas.drawRoundRect(tmp, selH / 2f, selH / 2f, selRimPaint);
+            // shadow, glass, tint
+            glassRim.drawShadow(canvas, shape, r, vis * (0.8f + 0.6f * mc));
+            if (glass != null) {
+                glass.setBounds((int) shape.left, (int) shape.top, (int) shape.right, (int) shape.bottom);
+                glass.setRadius(r);
+                glass.setAlpha((int) (255 * vis));
+                glass.draw(canvas);
+            }
+            glassRim.drawTint(canvas, shape, r, dark, (dark ? 0.35f : 0.42f) + 0.25f * mc);
 
-            // items
-            final int accent = accentColor();
-            final int normal = dark ? 0xCCFFFFFF : ColorUtils.setAlphaComponent(textColor(), 190);
-            final float iconSize = AndroidUtilities.dp(24);
-            for (int i = 0; i < ITEMS_COUNT; i++) {
-                final float x = itemCenterX(i);
-                final float sel = Math.max(0f, 1f - Math.abs(selPos - i));
-                final int color = ColorUtils.blendARGB(normal, accent, sel);
-                final Drawable d = icons[i];
-                final float iconTop = rect.centerY() - AndroidUtilities.dp(17);
-                if (d != null) {
-                    d.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
-                    d.setBounds((int) (x - iconSize / 2f), (int) iconTop, (int) (x + iconSize / 2f), (int) (iconTop + iconSize));
-                    d.draw(canvas);
+            // the selection blob (a small glass bead under the current icon)
+            final float iconsAlpha = vis * Math.max(0f, 1f - mc * 2.6f);
+            if (iconsAlpha > 0f) {
+                final float bx = itemCenter(blob.getValue());
+                final float bw = AndroidUtilities.dp(50), bh = AndroidUtilities.dp(44);
+                tmp.set(bx - bw / 2f, pill.centerY() - bh / 2f, bx + bw / 2f, pill.centerY() + bh / 2f);
+                tmp.offset(0, shape.bottom - pill.bottom);
+                blobPaint.setColor(dark ? 0x26FFFFFF : 0xB3FFFFFF);
+                blobPaint.setAlpha((int) ((dark ? 0x26 : 0xB3) * iconsAlpha));
+                canvas.drawRoundRect(tmp, bh / 2f, bh / 2f, blobPaint);
+                blobPaint.setColor(NovaTheme.accent());
+                blobPaint.setAlpha((int) (22 * iconsAlpha));
+                canvas.drawRoundRect(tmp, bh / 2f, bh / 2f, blobPaint);
+
+                // icons, through the lens on 13+
+                if (layerDirty || layer == null) {
+                    buildIconLayer();
                 }
-                labelPaint.setColor(color);
-                labelPaint.setTypeface(sel > 0.5f ? AndroidUtilities.bold() : null);
-                canvas.drawText(LABELS[i], x, rect.centerY() + AndroidUtilities.dp(18), labelPaint);
-
-                if (i == ITEM_CHATS && unreadCount > 0) {
-                    final String s = unreadCount > 99 ? "99+" : String.valueOf(unreadCount);
-                    final float bw = Math.max(AndroidUtilities.dp(16), badgeTextPaint.measureText(s) + AndroidUtilities.dp(8));
-                    final float bh = AndroidUtilities.dp(16);
-                    final float bx = x + AndroidUtilities.dp(8);
-                    final float by = iconTop - AndroidUtilities.dp(3);
-                    tmp.set(bx, by, bx + bw, by + bh);
-                    badgePaint.setColor(accent);
-                    canvas.drawRoundRect(tmp, bh / 2f, bh / 2f, badgePaint);
-                    canvas.drawText(s, tmp.centerX(), tmp.centerY() + AndroidUtilities.dp(3.5f), badgeTextPaint);
+                if (layer != null) {
+                    final float ls = lens.getValue();
+                    final float lr = AndroidUtilities.dp(34);
+                    lensShader.setLens(lensX - pill.left, pill.height() / 2f, lr, ls);
+                    final Paint p = lensShader.getPaint();
+                    p.setAlpha((int) (255 * iconsAlpha));
+                    canvas.save();
+                    canvas.translate(pill.left, shape.bottom - pill.height());
+                    canvas.drawRect(0, 0, layer.getWidth(), layer.getHeight(), p);
+                    canvas.restore();
+                    if (ls > 0.01f) {
+                        drawLensGlass(canvas, lensX, shape.bottom - pill.height() / 2f, lr * (0.85f + 0.15f * ls), ls * iconsAlpha, dark);
+                    }
                 }
             }
+
+            // panel content
+            final float contentAlpha = vis * Math.max(0f, Math.min(1f, (m - 0.45f) / 0.5f));
+            if (contentAlpha > 0f) {
+                drawPanel(canvas, contentAlpha, dark);
+            }
+
+            // iridescent rim, slowly turning while anything moves
+            drawRim(canvas, r, vis, dark, mc);
             canvas.restore();
+
+            if (morphSpring.isRunning() || touchMode != T_NONE || lens.getValue() > 0.01f) {
+                rimAngle = (rimAngle + 1.2f) % 360f;
+                postInvalidateOnAnimation();
+            }
         }
 
-        @SuppressLint("ClickableViewAccessibility")
+        void drawLensGlass(Canvas canvas, float cx, float cy, float r, float a, boolean dark) {
+            lensPaint.setStyle(Paint.Style.FILL);
+            lensPaint.setShader(null);
+            lensPaint.setColor(dark ? 0x14FFFFFF : 0x30FFFFFF);
+            lensPaint.setAlpha((int) ((dark ? 0x14 : 0x30) * a));
+            canvas.drawCircle(cx, cy, r, lensPaint);
+            lensPaint.setStyle(Paint.Style.STROKE);
+            lensPaint.setStrokeWidth(AndroidUtilities.dp(1.6f));
+            lensPaint.setColor(0x66FFFFFF);
+            lensPaint.setAlpha((int) (0x99 * a));
+            canvas.drawCircle(cx, cy, r, lensPaint);
+            lensPaint.setStrokeWidth(AndroidUtilities.dp(2.4f));
+            lensPaint.setColor(0xFF6F8CFF);
+            lensPaint.setAlpha((int) (0x59 * a));
+            canvas.drawArc(cx - r, cy - r, cx + r, cy + r, 20, 140, false, lensPaint);
+            lensPaint.setColor(NovaTheme.MAGENTA);
+            lensPaint.setAlpha((int) (0x40 * a));
+            canvas.drawArc(cx - r + AndroidUtilities.dp(1.5f), cy - r + AndroidUtilities.dp(1.5f), cx + r - AndroidUtilities.dp(1.5f), cy + r - AndroidUtilities.dp(1.5f), 40, 110, false, lensPaint);
+        }
+
+        void drawRim(Canvas canvas, float r, float vis, boolean dark, float mc) {
+            if (rimShader == null || rimDark != dark) {
+                rimDark = dark;
+                final int a = dark ? 0xCC : 0xE6;
+                rimShader = new SweepGradient(0, 0,
+                    new int[]{
+                        (a << 24) | (NovaTheme.MAGENTA & 0xFFFFFF),
+                        (a << 24) | 0x8B5CF6,
+                        (a << 24) | 0x5CC8FF,
+                        (a << 24) | 0xC9F23A,
+                        (a << 24) | 0xFFA77A,
+                        (a << 24) | (NovaTheme.MAGENTA & 0xFFFFFF)
+                    }, null);
+            }
+            rimMatrix.reset();
+            rimMatrix.setRotate(rimAngle);
+            rimMatrix.postTranslate(shape.centerX(), shape.centerY());
+            rimShader.setLocalMatrix(rimMatrix);
+            rimPaint.setShader(rimShader);
+            rimPaint.setStrokeWidth(AndroidUtilities.dpf2(1.8f));
+            rimPaint.setAlpha((int) (255 * vis * (dark ? 0.75f : 0.85f)));
+            tmp.set(shape);
+            tmp.inset(AndroidUtilities.dpf2(0.9f), AndroidUtilities.dpf2(0.9f));
+            canvas.drawRoundRect(tmp, r, r, rimPaint);
+            glassRim.drawRim(canvas, shape, r, dark, vis * 0.55f);
+        }
+
+        void panelCell(int i, RectF out) {
+            final float top = shape.top + AndroidUtilities.dp(34);
+            final float cols = 4f;
+            final float cw = (shape.width() - AndroidUtilities.dp(24)) / cols;
+            final float ch = (shape.bottom - AndroidUtilities.dp(16) - top) / 2f;
+            int col = i % 4;
+            if (LocaleController.isRTL) {
+                col = 3 - col;
+            }
+            final int row = i / 4;
+            final float l = shape.left + AndroidUtilities.dp(12) + col * cw;
+            out.set(l, top + row * ch, l + cw, top + (row + 1) * ch);
+        }
+
+        void drawPanel(Canvas canvas, float alpha, boolean dark) {
+            // the grab handle
+            blobPaint.setColor(dark ? 0x59FFFFFF : 0x40000000);
+            blobPaint.setAlpha((int) ((dark ? 0x59 : 0x40) * alpha));
+            tmp.set(shape.centerX() - AndroidUtilities.dp(18), shape.top + AndroidUtilities.dp(10), shape.centerX() + AndroidUtilities.dp(18), shape.top + AndroidUtilities.dp(14));
+            canvas.drawRoundRect(tmp, AndroidUtilities.dp(2), AndroidUtilities.dp(2), blobPaint);
+
+            labelPaint.setColor(dark ? 0xFFF1F0F6 : 0xFF15141A);
+            final int iconSize = AndroidUtilities.dp(26);
+            final float bubble = AndroidUtilities.dp(54);
+            for (int i = 0; i < actIcons.length; i++) {
+                panelCell(i, tmp);
+                // each cell rises in a beat after the one before
+                final float local = Math.max(0f, Math.min(1f, alpha * 1.5f - i * 0.06f));
+                if (local <= 0f) {
+                    continue;
+                }
+                final float cx = tmp.centerX();
+                final float cy = tmp.top + bubble / 2f + AndroidUtilities.dp(6) + (1f - local) * AndroidUtilities.dp(14);
+                float s = i == pressedAction ? 0.9f : 1f;
+                canvas.save();
+                canvas.scale(s, s, cx, cy);
+                blobPaint.setColor(dark ? 0x1FFFFFFF : 0xCCFFFFFF);
+                blobPaint.setAlpha((int) ((dark ? 0x1F : 0xCC) * local));
+                canvas.drawCircle(cx, cy, bubble / 2f, blobPaint);
+                blobPaint.setColor(NovaTheme.accent());
+                blobPaint.setAlpha((int) (26 * local));
+                canvas.drawCircle(cx, cy, bubble / 2f, blobPaint);
+                final Drawable d = actIcons[i];
+                d.setColorFilter(new PorterDuffColorFilter(NovaTheme.accent(), PorterDuff.Mode.SRC_IN));
+                d.setAlpha((int) (255 * local));
+                d.setBounds((int) (cx - iconSize / 2f), (int) (cy - iconSize / 2f), (int) (cx + iconSize / 2f), (int) (cy + iconSize / 2f));
+                d.draw(canvas);
+                labelPaint.setAlpha((int) (255 * local));
+                final CharSequence label = android.text.TextUtils.ellipsize(actLabels[i], labelPaint, tmp.width() - AndroidUtilities.dp(4), android.text.TextUtils.TruncateAt.END);
+                canvas.drawText(label, 0, label.length(), cx, cy + bubble / 2f + AndroidUtilities.dp(18), labelPaint);
+                canvas.restore();
+            }
+        }
+
+        int actionAt(float x, float y) {
+            for (int i = 0; i < actIcons.length; i++) {
+                panelCell(i, tmp);
+                if (tmp.contains(x, y)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
         @Override
-        public boolean onTouchEvent(MotionEvent ev) {
-            if (getAlpha() < 0.5f) {
+        public boolean onTouchEvent(MotionEvent e) {
+            if (visibility < 0.5f || getWidth() <= 0) {
                 return false;
             }
-            switch (ev.getActionMasked()) {
+            computeShape();
+            final float x = e.getX(), y = e.getY();
+            final boolean open = morph.getValue() > 0.5f || morphSpring.getSpring().getFinalPosition() > 0.5f;
+            switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
-                    downX = ev.getX();
-                    downY = ev.getY();
-                    final float pad = AndroidUtilities.dp(BAR_PADDING_DP);
-                    rect.set(pad, pad, getWidth() - pad, getHeight() - pad);
-                    downItem = itemAt(downX);
-                    dragging = false;
-                    if (velocityTracker != null) {
-                        velocityTracker.recycle();
+                    moved = false;
+                    downX = x;
+                    downY = y;
+                    downMorph = morph.getValue();
+                    if (velocity != null) {
+                        velocity.recycle();
                     }
-                    velocityTracker = VelocityTracker.obtain();
-                    velocityTracker.addMovement(ev);
+                    velocity = VelocityTracker.obtain();
+                    velocity.addMovement(e);
+                    tmp.set(shape);
+                    tmp.inset(-AndroidUtilities.dp(4), -AndroidUtilities.dp(6));
+                    if (open) {
+                        if (tmp.contains(x, y)) {
+                            touchMode = T_PANEL;
+                            pressedAction = actionAt(x, y);
+                        } else {
+                            touchMode = T_OUTSIDE;
+                        }
+                        invalidate();
+                        return true;
+                    }
+                    if (!tmp.contains(x, y)) {
+                        touchMode = T_NONE;
+                        return false;
+                    }
+                    touchMode = T_PILL;
+                    lensX = Math.max(pill.left, Math.min(pill.right, x));
+                    lensSpring.animateToFinalPosition(1f);
+                    postDelayed(longPress, ViewConfiguration.getLongPressTimeout() + 80);
+                    invalidate();
                     return true;
                 }
                 case MotionEvent.ACTION_MOVE: {
-                    if (velocityTracker != null) {
-                        velocityTracker.addMovement(ev);
+                    if (velocity != null) {
+                        velocity.addMovement(e);
                     }
-                    final float dy = downY - ev.getY();
-                    if (!dragging && Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(ev.getX() - downX)) {
-                        if (dy > 0 || isOpen()) {
-                            dragging = true;
-                            if (getParent() != null) {
-                                getParent().requestDisallowInterceptTouchEvent(true);
-                            }
-                            beginPull(isOpen() ? panelItem : downItem);
-                            downY = ev.getY();
+                    final float dx = x - downX, dy = y - downY;
+                    if (!moved && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                        moved = true;
+                        removeCallbacks(longPress);
+                        if (touchMode == T_PILL && -dy > Math.abs(dx)) {
+                            touchMode = T_MORPH;
+                            lensSpring.animateToFinalPosition(0f);
+                            morphSpring.cancel();
+                        } else if (touchMode == T_PANEL && dy > Math.abs(dx)) {
+                            touchMode = T_MORPH;
+                            pressedAction = -1;
+                            morphSpring.cancel();
+                        } else if (touchMode == T_PANEL) {
+                            pressedAction = -1;
                         }
                     }
-                    if (dragging) {
-                        updatePull(downY - ev.getY());
+                    if (touchMode == T_PILL) {
+                        lensX = Math.max(pill.left, Math.min(pill.right, x));
+                        invalidate();
+                    } else if (touchMode == T_MORPH) {
+                        final float range = AndroidUtilities.dp(PANEL_H_DP - PILL_H_DP);
+                        float v = downMorph - dy / range;
+                        if (v > 1f) {
+                            v = 1f + (v - 1f) * 0.25f; // rubber band past the end
+                        } else if (v < 0f) {
+                            v = v * 0.25f;
+                        }
+                        morph.setValue(v);
+                        onMorphChanged();
                     }
                     return true;
                 }
-                case MotionEvent.ACTION_UP: {
-                    float vy = 0;
-                    if (velocityTracker != null) {
-                        velocityTracker.addMovement(ev);
-                        velocityTracker.computeCurrentVelocity(1000);
-                        vy = velocityTracker.getYVelocity();
-                        velocityTracker.recycle();
-                        velocityTracker = null;
-                    }
-                    if (dragging) {
-                        endPull(vy);
-                    } else if (Math.abs(ev.getX() - downX) < touchSlop * 2 && Math.abs(ev.getY() - downY) < touchSlop * 2) {
-                        playSoundEffect(android.view.SoundEffectConstants.CLICK);
-                        onItemTap(downItem);
-                    }
-                    dragging = false;
-                    return true;
-                }
-                case MotionEvent.ACTION_CANCEL: {
-                    if (velocityTracker != null) {
-                        velocityTracker.recycle();
-                        velocityTracker = null;
-                    }
-                    if (dragging) {
-                        endPull(0);
-                    }
-                    dragging = false;
-                    return true;
-                }
-            }
-            return super.onTouchEvent(ev);
-        }
-    }
-
-    /* ================================================================== */
-
-    /** The expanded dock: a glass panel that grows from the dock, with the item's quick content. */
-    private class PanelView extends FrameLayout {
-
-        private final NovaGlass glass = new NovaGlass();
-        private final Paint scrimPaint = new Paint();
-        private final Paint backdropPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-        private final Path clip = new Path();
-        private final RectF rect = new RectF();
-        private final Rect full = new Rect();
-        private View content;
-
-        private float downY, startHeight;
-        private boolean downOutside, draggingDown;
-        private VelocityTracker velocityTracker;
-        private final int touchSlop;
-
-        PanelView(Context context) {
-            super(context);
-            setWillNotDraw(false);
-            setClipChildren(true);
-            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-        }
-
-        void setContent(View view) {
-            removeContent();
-            content = view;
-            if (content != null) {
-                addView(content, new FrameLayout.LayoutParams(0, 0));
-                layoutContent();
-            }
-        }
-
-        void removeContent() {
-            if (content != null) {
-                removeView(content);
-                content = null;
-            }
-        }
-
-        private void layoutContent() {
-            if (content == null) {
-                return;
-            }
-            updateCapsule();
-            final float max = maxPanelHeight();
-            final int side = AndroidUtilities.dp(12);
-            final int top = AndroidUtilities.dp(14);
-            final int gap = AndroidUtilities.dp(8);
-            final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) content.getLayoutParams();
-            lp.width = Math.max(1, (int) (capsule.width() - side * 2));
-            lp.height = Math.max(1, (int) (max - capsuleHeight() - top - gap));
-            lp.leftMargin = (int) (capsule.left + side);
-            lp.topMargin = (int) (capsule.bottom - max + top);
-            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
-            content.setLayoutParams(lp);
-        }
-
-        void onHeightChanged() {
-            if (content != null) {
-                final float p = panelProgress();
-                content.setAlpha(Math.max(0f, Math.min(1f, (p - 0.15f) / 0.6f)));
-                content.setTranslationY((1f - p) * AndroidUtilities.dp(18));
-            }
-            invalidate();
-        }
-
-        @Override
-        protected void dispatchDraw(Canvas canvas) {
-            updateCapsule();
-            final float p = panelProgress();
-            final boolean dark = isDark();
-            scrimPaint.setColor(((int) (0x48 * p) << 24));
-            canvas.drawRect(0, 0, getWidth(), getHeight(), scrimPaint);
-
-            rect.set(capsule.left, capsule.bottom - panelHeight, capsule.right, capsule.bottom);
-            final float radius = AndroidUtilities.lerp(capsule.height() / 2f, AndroidUtilities.dp(30), p);
-            glass.drawShadow(canvas, rect, radius, p);
-
-            canvas.save();
-            clip.rewind();
-            clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
-            canvas.clipPath(clip);
-            final Bitmap b = backdrop;
-            if (b != null && !b.isRecycled()) {
-                full.set(0, 0, getWidth(), getHeight());
-                canvas.drawBitmap(b, null, full, backdropPaint);
-                glass.drawTint(canvas, rect, radius, dark, dark ? 0.74f : 0.70f);
-            } else {
-                glass.drawTint(canvas, rect, radius, dark, 0.95f);
-            }
-            super.dispatchDraw(canvas);
-            canvas.restore();
-
-            glass.drawRim(canvas, rect, radius, dark, 1f);
-        }
-
-        private boolean inPanel(float x, float y) {
-            return x >= capsule.left && x <= capsule.right && y >= capsule.bottom - panelHeight && y <= capsule.bottom;
-        }
-
-        @Override
-        public boolean onInterceptTouchEvent(MotionEvent ev) {
-            if (!isOpen()) {
-                return false;
-            }
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    downY = ev.getY();
-                    startHeight = panelHeight;
-                    downOutside = !inPanel(ev.getX(), ev.getY());
-                    draggingDown = false;
-                    if (velocityTracker != null) {
-                        velocityTracker.recycle();
-                    }
-                    velocityTracker = VelocityTracker.obtain();
-                    velocityTracker.addMovement(ev);
-                    return downOutside;
-                case MotionEvent.ACTION_MOVE:
-                    if (velocityTracker != null) {
-                        velocityTracker.addMovement(ev);
-                    }
-                    if (ev.getY() - downY > touchSlop && (content == null || !content.canScrollVertically(-1))) {
-                        draggingDown = true;
-                        downY = ev.getY();
-                        if (panelAnimator != null) {
-                            panelAnimator.cancel();
-                        }
-                        return true;
-                    }
-                    return false;
-            }
-            return false;
-        }
-
-        @SuppressLint("ClickableViewAccessibility")
-        @Override
-        public boolean onTouchEvent(MotionEvent ev) {
-            if (!isOpen() && !draggingDown) {
-                return false;
-            }
-            switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (velocityTracker != null) {
-                        velocityTracker.addMovement(ev);
-                    }
-                    if (!draggingDown && ev.getY() - downY > touchSlop) {
-                        draggingDown = true;
-                        downY = ev.getY();
-                        if (panelAnimator != null) {
-                            panelAnimator.cancel();
-                        }
-                    }
-                    if (draggingDown) {
-                        final float h = Math.max(capsuleHeight(), Math.min(maxPanelHeight(), startHeight - (ev.getY() - downY)));
-                        setPanelHeight(h);
-                    }
-                    return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
+                    removeCallbacks(longPress);
+                    final boolean up = e.getActionMasked() == MotionEvent.ACTION_UP;
                     float vy = 0;
-                    if (velocityTracker != null) {
-                        velocityTracker.addMovement(ev);
-                        velocityTracker.computeCurrentVelocity(1000);
-                        vy = velocityTracker.getYVelocity();
-                        velocityTracker.recycle();
-                        velocityTracker = null;
+                    if (velocity != null) {
+                        velocity.computeCurrentVelocity(1000);
+                        vy = velocity.getYVelocity();
+                        velocity.recycle();
+                        velocity = null;
                     }
-                    if (draggingDown) {
-                        endPull(vy);
-                    } else if (downOutside) {
+                    final int mode = touchMode;
+                    touchMode = T_NONE;
+                    lensSpring.animateToFinalPosition(0f);
+                    if (mode == T_PILL && up) {
+                        final int item = itemAt(moved ? lensX : x);
+                        blobSpring.animateToFinalPosition(item == ITEM_COMPOSE ? blob.getValue() : item);
+                        onItemTap(item);
+                    } else if (mode == T_MORPH) {
+                        final float range = AndroidUtilities.dp(PANEL_H_DP - PILL_H_DP);
+                        final float vel = -vy / range; // morph units per second
+                        final boolean toOpen = vel > 1.2f || (vel > -1.2f && morph.getValue() > 0.5f);
+                        animateMorph(toOpen ? 1f : 0f, vel);
+                    } else if (mode == T_PANEL && up) {
+                        final int act = actionAt(x, y);
+                        if (act >= 0 && act == pressedAction) {
+                            onAction(act);
+                        }
+                    } else if (mode == T_OUTSIDE && up) {
                         collapse(true);
                     }
-                    draggingDown = false;
+                    pressedAction = -1;
+                    invalidate();
                     return true;
                 }
             }
-            return true;
-        }
-    }
-
-    /* ================================================================== */
-
-    /** The "Updating…" glass pill, and its drop into the dock once connected. */
-    private class PillView extends View {
-
-        private final NovaGlass glass = new NovaGlass();
-        private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF rect = new RectF();
-
-        PillView(Context context) {
-            super(context);
-            textPaint.setTextSize(AndroidUtilities.dp(14));
-            textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setTypeface(AndroidUtilities.bold());
-        }
-
-        @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            return false;
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            if (pillState == PILL_NONE || pillAppear <= 0f) {
-                return;
-            }
-            final boolean dark = isDark();
-            final float pillW = AndroidUtilities.dp(136);
-            final float pillH = AndroidUtilities.dp(36);
-            final float topCy = AndroidUtilities.statusBarHeight + AndroidUtilities.dp(32);
-            updateCapsule();
-            // the dock's capsule in this view's coordinates (pill and panel both fill the content view)
-            final float targetCx = capsule.centerX();
-            final float targetCy = capsule.centerY();
-            final float targetW = Math.max(pillW, capsule.width());
-            final float targetH = Math.max(pillH, capsule.height());
-
-            float cx = getWidth() / 2f, cy = topCy, w = pillW, h = pillH, alpha = pillAppear, textAlpha = pillAppear;
-            if (pillState == PILL_DROPPING) {
-                final float t = pillDrop;
-                if (t < 0.72f) {
-                    final float f = t / 0.72f;
-                    final float fall = f * f;          // accelerating fall
-                    cy = AndroidUtilities.lerp(topCy, targetCy, fall);
-                    cx = AndroidUtilities.lerp(getWidth() / 2f, targetCx, fall);
-                    // stretch along the fall
-                    w = pillW * (1f - 0.42f * f);
-                    h = pillH * (1f + 0.55f * f);
-                    textAlpha = Math.max(0f, 1f - f * 2.5f);
-                } else {
-                    final float g = (t - 0.72f) / 0.28f;
-                    cy = targetCy;
-                    cx = targetCx;
-                    final float spread = CubicBezierInterpolator.EASE_OUT_BACK.getInterpolation(g);
-                    // squash on landing, spreading into the dock
-                    w = AndroidUtilities.lerp(pillW * 0.58f, targetW, spread);
-                    h = AndroidUtilities.lerp(pillH * 1.55f, targetH * 0.9f, Math.min(1f, g * 1.6f));
-                    if (g < 0.35f) {
-                        h *= 1f - 0.35f * (float) Math.sin(g / 0.35f * Math.PI);
-                    }
-                    alpha = 1f - g;
-                    textAlpha = 0f;
-                }
-            }
-            if (alpha <= 0f) {
-                return;
-            }
-            rect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
-            final float r = Math.min(w, h) / 2f;
-            canvas.saveLayerAlpha(rect.left - AndroidUtilities.dp(16), rect.top - AndroidUtilities.dp(16), rect.right + AndroidUtilities.dp(16), rect.bottom + AndroidUtilities.dp(24), (int) (255 * alpha));
-            glass.drawShadow(canvas, rect, r, 1f);
-            glass.drawTint(canvas, rect, r, dark, 0.92f);
-            glass.drawRim(canvas, rect, r, dark, 1f);
-            if (textAlpha > 0f) {
-                textPaint.setColor(ColorUtils.setAlphaComponent(textColor(), (int) (255 * textAlpha)));
-                canvas.drawText("Updating\u2026", cx, cy + AndroidUtilities.dp(5), textPaint);
-            }
-            canvas.restore();
+            return touchMode != T_NONE;
         }
     }
 }

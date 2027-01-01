@@ -788,6 +788,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     };
 
+    /** Nova: the animated mesh background behind the list (null where the stock look is kept). */
+    private org.telegram.ui.Nova.NovaBackdropView novaBackdrop;
+
     private class ContentView extends SizeNotifierFrameLayout {
 
         private Paint actionBarSearchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -882,9 +885,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         private Rect blurBounds = new Rect();
 
+        private boolean novaDrawingBackdrop;
+
         @Override
         protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
             if (child == blurredView) {
+                return true;
+            }
+            if (child == novaBackdrop && !novaDrawingBackdrop) {
                 return true;
             }
             boolean result;
@@ -993,6 +1001,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     DialogsActivity.this.setScrollY(-getMaxScrollYOffset());
                 }
             }
+            if (novaBackdrop != null && novaBackdrop.getParent() == this && novaBackdrop.getVisibility() == View.VISIBLE) {
+                // Nova: the living background goes first, under the header and the list
+                novaDrawingBackdrop = true;
+                super.drawChild(canvas, novaBackdrop, getDrawingTime());
+                novaDrawingBackdrop = false;
+            }
             final int actionBarHeight = getActionBarFullHeight();
             final int top;
             if (inPreviewMode) {
@@ -1030,7 +1044,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     actionBarSearchPaint.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
                     blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
                     drawBlurRect(canvas, 0, blurBounds, actionBarSearchPaint);
-                } else {
+                } else if (novaBackdrop == null) {
                     blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
                     drawBlurRect(canvas, 0, blurBounds, actionBarDefaultPaint);
                 }
@@ -3954,10 +3968,22 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         ContentView contentView = new ContentView(context);
         fragmentView = contentView;
+        if (org.telegram.ui.Nova.NovaTheme.ENABLED && !inPreviewMode && initialDialogsType != DIALOGS_TYPE_BOT_REQUEST_PEER) {
+            novaBackdrop = new org.telegram.ui.Nova.NovaBackdropView(context);
+            contentView.addView(novaBackdrop, 0, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        } else {
+            novaBackdrop = null;
+        }
 
         final PointF tmpPoint = new PointF();
         iBlur3Capture = (canvas, position) -> {
             final int searchViewAlpha = searchViewPager != null ? (int) (searchViewPager.getAlpha() * 255) : 0;
+            if (novaBackdrop != null) {
+                canvas.save();
+                canvas.clipRect(position);
+                novaBackdrop.drawInto(canvas, contentView.getWidth(), contentView.getHeight());
+                canvas.restore();
+            }
 
             for (ViewPage viewPage : viewPages) {
                 if (viewPage != null && viewPage.getVisibility() == View.VISIBLE && viewPage.getAlpha() > 0f) {
@@ -4024,8 +4050,25 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     }
                 }
             };
-            viewPage.listView.setVerticalScrollBarEnabled(true);
+            viewPage.listView.setVerticalScrollBarEnabled(!org.telegram.ui.Nova.NovaTheme.ENABLED);
             viewPage.listView.setInstantClick(true);
+            if (novaBackdrop != null) {
+                // Nova: no rectangular ripple, the cell draws its own soft press light
+                viewPage.listView.setSelectorDrawableColor(0);
+                viewPage.listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
+                    private float total;
+                    @Override
+                    public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                        if (viewPage == viewPages[0] && novaBackdrop != null) {
+                            total += dy;
+                            novaBackdrop.setScrollOffset(total);
+                        }
+                    }
+                });
+                if (a == 0) {
+                    org.telegram.ui.Nova.NovaMotion.staggerIn(viewPage.listView);
+                }
+            }
             viewPage.layoutManager = new LinearLayoutManager(context) {
 
                 @Override
@@ -7008,6 +7051,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     public void onResume() {
         super.onResume();
         listViewTick();
+        if (novaBackdrop != null) {
+            novaBackdrop.setPaused(false);
+        }
         if (dialogStoriesCell != null) {
             dialogStoriesCell.onResume();
         }
@@ -7239,6 +7285,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     public void onPause() {
         super.onPause();
         endListViews();
+        if (novaBackdrop != null) {
+            novaBackdrop.setPaused(true);
+        }
         if (storiesBulletin != null) {
             storiesBulletin.hide();
             storiesBulletin = null;
@@ -7873,6 +7922,38 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    /* Nova: pinned tiles act like the rows they replace */
+
+    private Object novaOverrideItem;
+
+    public boolean novaAllowsPinnedTiles() {
+        return !onlySelect && !inPreviewMode && folderId == 0 && communityId == 0 && initialDialogsType == DIALOGS_TYPE_DEFAULT;
+    }
+
+    public boolean novaIsSelected(long dialogId) {
+        return selectedDialogs.contains(dialogId);
+    }
+
+    public void novaOpenPinned(long dialogId, View view, DialogsAdapter adapter) {
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        if (dialog == null) {
+            return;
+        }
+        novaOverrideItem = dialog;
+        onItemClick(view, 0, adapter, 0, 0);
+        novaOverrideItem = null;
+    }
+
+    public void novaLongPressPinned(long dialogId, View view, DialogsAdapter adapter) {
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        if (dialog == null || viewPages == null || viewPages[0] == null) {
+            return;
+        }
+        novaOverrideItem = dialog;
+        onItemLongClick(viewPages[0].listView, view, 0, 0, 0, adapter.getDialogsType(), adapter);
+        novaOverrideItem = null;
+    }
+
     private void onItemClick(View view, int position, RecyclerListView.Adapter adapter, float x, float y) {
         if (getParentActivity() == null) {
             return;
@@ -7892,6 +7973,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 filterId = dialogFilter == null ? 0 : dialogFilter.id;
             }
             Object object = dialogsAdapter.getItem(position);
+            if (novaOverrideItem != null) {
+                object = novaOverrideItem;
+                novaOverrideItem = null;
+            }
             if (delegate != null && dialogsAdapter.isAllowForwardAsStories() && adapter.getItemViewType(position) == DialogsAdapter.VIEW_TYPE_FORWARD_TO_STORIES_CELL) {
                 delegate.didSelectStories(this);
                 return;
@@ -8373,6 +8458,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             DialogsAdapter dialogsAdapter = (DialogsAdapter) adapter;
 
             Object item = dialogsAdapter.getItem(position);
+            if (novaOverrideItem != null) {
+                item = novaOverrideItem;
+                novaOverrideItem = null;
+            }
             if (item instanceof TLGen_Dialog) {
                 dialog = (TLGen_Dialog) item;
             } else {
@@ -11470,6 +11559,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             int count = list.getChildCount();
             for (int a = 0; a < count; a++) {
                 View child = list.getChildAt(a);
+                if (child instanceof org.telegram.ui.Nova.NovaPinnedTilesView) {
+                    ((org.telegram.ui.Nova.NovaPinnedTilesView) child).refresh();
+                    continue;
+                }
                 if (child instanceof DialogCell) {
                     if (searchViewPager == null || list.getAdapter() != searchViewPager.dialogsSearchAdapter) {
                         DialogCell cell = (DialogCell) child;

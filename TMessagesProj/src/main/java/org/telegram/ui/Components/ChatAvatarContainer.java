@@ -19,6 +19,7 @@ import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.BitmapDrawable;
@@ -424,8 +425,107 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         canvas.save();
         final float s = bounce.getScale(.02f);
         canvas.scale(s, s, getPivotX(), getHeight() - ActionBar.getCurrentActionBarHeight() / 2f);
+        if (novaIsland) {
+            drawNovaIsland(canvas);
+        }
         super.dispatchDraw(canvas);
         canvas.restore();
+    }
+
+    /* ---------------- Nova: the header as a black dynamic-island capsule ---------------- */
+
+    private boolean novaIsland;
+    private final android.graphics.RectF novaRect = new android.graphics.RectF();
+    private final Paint novaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint novaGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final androidx.dynamicanimation.animation.FloatValueHolder novaTyping = new androidx.dynamicanimation.animation.FloatValueHolder(0f);
+    private androidx.dynamicanimation.animation.SpringAnimation novaTypingSpring;
+    private android.graphics.RadialGradient novaGlowShader;
+    private final android.graphics.Matrix novaMatrix = new android.graphics.Matrix();
+    private final long novaStart = android.os.SystemClock.elapsedRealtime();
+
+    /** Nova: draw the title area as a black capsule with white text that swells and glows while they type. */
+    public void setNovaIsland(boolean enabled) {
+        novaIsland = enabled;
+        if (enabled) {
+            ThemeBind.clear(titleTextView);
+            titleTextView.setTextColor(0xFFFFFFFF);
+            overrideSubtitleColor = 0xB3FFFFFF;
+            if (subtitleTextView != null) {
+                ThemeBind.clear(subtitleTextView);
+                subtitleTextView.setTextColor(overrideSubtitleColor);
+            }
+            if (animatedSubtitleTextView != null) {
+                animatedSubtitleTextView.setTextColor(overrideSubtitleColor);
+            }
+            novaTypingSpring = new androidx.dynamicanimation.animation.SpringAnimation(novaTyping);
+            novaTypingSpring.setSpring(new androidx.dynamicanimation.animation.SpringForce(0f).setStiffness(300f).setDampingRatio(0.55f));
+            novaTypingSpring.setMinimumVisibleChange(androidx.dynamicanimation.animation.DynamicAnimation.MIN_VISIBLE_CHANGE_SCALE);
+            novaTypingSpring.addUpdateListener((a, v, vel) -> invalidate());
+        }
+        invalidate();
+    }
+
+    public boolean isNovaIsland() {
+        return novaIsland;
+    }
+
+    private void setNovaTyping(boolean typing) {
+        if (novaTypingSpring != null) {
+            novaTypingSpring.animateToFinalPosition(typing ? 1f : 0f);
+            invalidate();
+        }
+    }
+
+    private void drawNovaIsland(Canvas canvas) {
+        if (avatarImageView == null || titleTextView == null) {
+            return;
+        }
+        final float typing = novaTyping.getValue();
+        final float avTop = avatarImageView.getTop(), avH = avatarImageView.getHeight();
+        final float cy = avTop + avH / 2f;
+        final float h = avH + dp(10);
+        int textW = titleTextView.getTextWidth();
+        if (subtitleTextView != null && subtitleTextView.getVisibility() == VISIBLE) {
+            textW = Math.max(textW, subtitleTextView.getTextWidth());
+        }
+        final float left = Math.max(0, (avatarImageView.getVisibility() == VISIBLE ? avatarImageView.getLeft() : titleTextView.getLeft()) - dp(5));
+        float right = titleTextView.getLeft() + textW + dp(18) + dp(16) * typing;
+        right = Math.min(right, getWidth());
+        if (right - left < h) {
+            right = left + h;
+        }
+        novaRect.set(left, cy - h / 2f, right, cy + h / 2f);
+
+        final float t = (android.os.SystemClock.elapsedRealtime() - novaStart) / 1000f;
+        // the glow: always a whisper, a soft magenta / violet bloom while typing
+        final float glow = 0.18f + 0.82f * Math.max(0f, typing);
+        if (novaGlowShader == null) {
+            novaGlowShader = new android.graphics.RadialGradient(0, 0, 1f,
+                new int[]{0xCCE04FD0, 0x668B5CF6, 0x008B5CF6}, new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP);
+        }
+        final float breath = 1f + 0.08f * (float) Math.sin(t * 2.2f);
+        final float gr = (novaRect.width() * 0.62f + dp(18)) * breath;
+        novaMatrix.reset();
+        novaMatrix.setScale(gr, gr * 0.55f);
+        novaMatrix.postTranslate(novaRect.centerX(), novaRect.centerY() + dp(6));
+        novaGlowShader.setLocalMatrix(novaMatrix);
+        novaGlowPaint.setShader(novaGlowShader);
+        novaGlowPaint.setAlpha((int) (255 * Math.min(1f, glow)));
+        canvas.drawOval(novaRect.centerX() - gr, novaRect.centerY() + dp(6) - gr * 0.55f, novaRect.centerX() + gr, novaRect.centerY() + dp(6) + gr * 0.55f, novaGlowPaint);
+
+        novaPaint.setStyle(Paint.Style.FILL);
+        novaPaint.setColor(0xF2050507);
+        canvas.drawRoundRect(novaRect, h / 2f, h / 2f, novaPaint);
+        // a hairline of light on the upper edge
+        novaPaint.setStyle(Paint.Style.STROKE);
+        novaPaint.setStrokeWidth(dp(1));
+        novaPaint.setColor(0x26FFFFFF);
+        canvas.drawRoundRect(novaRect, h / 2f, h / 2f, novaPaint);
+        novaPaint.setStyle(Paint.Style.FILL);
+        if (typing > 0.01f) {
+            postInvalidateOnAnimation();
+        }
     }
 
     @Override
@@ -1057,6 +1157,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     }
 
     private void setTypingAnimation(boolean start) {
+        setNovaTyping(start);
         if (subtitleTextView == null) return;
         if (start) {
             try {
@@ -1064,11 +1165,11 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 if (statusDrawables[type] == null) return;
                 if (type == 5) {
                     subtitleTextView.replaceTextWithDrawable(statusDrawables[type], "**oo**");
-                    statusDrawables[type].setColor(getThemedColor(Theme.key_chat_status));
+                    statusDrawables[type].setColor(novaIsland ? org.telegram.ui.Nova.NovaTheme.LIME : getThemedColor(Theme.key_chat_status));
                     subtitleTextView.setLeftDrawable(null);
                 } else {
                     subtitleTextView.replaceTextWithDrawable(null, null);
-                    statusDrawables[type].setColor(getThemedColor(Theme.key_chat_status));
+                    statusDrawables[type].setColor(novaIsland ? org.telegram.ui.Nova.NovaTheme.LIME : getThemedColor(Theme.key_chat_status));
                     subtitleTextView.setLeftDrawable(statusDrawables[type]);
                 }
                 currentTypingDrawable = statusDrawables[type];
@@ -1302,6 +1403,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             setTypingAnimation(true);
         }
         lastSubtitleColorKey = useOnlineColor ? Theme.key_chat_status : Theme.key_actionBarDefaultSubtitle;
+        if (novaIsland) {
+            overrideSubtitleColor = useOnlineColor ? org.telegram.ui.Nova.NovaTheme.LIME : 0xB3FFFFFF;
+        }
         if (lastSubtitle == null) {
             if (subtitleTextView != null) {
                 subtitleTextView.setText(newSubtitle);
@@ -1712,7 +1816,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     @Override
     public void updateColors() {
         if (currentTypingDrawable != null) {
-            currentTypingDrawable.setColor(getThemedColor(Theme.key_chat_status));
+            currentTypingDrawable.setColor(novaIsland ? org.telegram.ui.Nova.NovaTheme.LIME : getThemedColor(Theme.key_chat_status));
         }
         if (emojiStatusDefaultDrawable != null) {
             emojiStatusDefaultDrawable.setColorFilter(verifiedBackgroundFilter());

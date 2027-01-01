@@ -760,7 +760,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
         Theme.createDialogsResources(context);
         drawMonoforumAvatar = false;
         drawCommunityAvatar = false;
-        avatarImage.setRoundRadius(dp(26));
+        avatarImage.setRoundRadius(org.telegram.ui.Nova.NovaTheme.ENABLED ? dp(19) : dp(26));
         for (int i = 0; i < thumbImage.length; ++i) {
             thumbImage[i] = new ImageReceiver(this);
             thumbImage[i].ignoreNotifications = true;
@@ -3336,7 +3336,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             }
             drawMonoforumAvatar = false;
             drawCommunityAvatar = false;
-            avatarImage.setRoundRadius(dp(26));
+            avatarImage.setRoundRadius(org.telegram.ui.Nova.NovaTheme.ENABLED ? dp(19) : dp(26));
             drawUnmute = false;
         } else {
             int oldUnreadCount = unreadCount;
@@ -3788,7 +3788,8 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             } else if (chat != null && chat.forum && currentDialogFolderId == 0 && !useFromUserAsAvatar || !isSavedDialog && user != null && user.self && MessagesController.getInstance(currentAccount).savedViewAsChats) {
                 avatarRadius = dp(16);
             } else {
-                avatarRadius = dp(28);
+                // Nova: squircle-like rounded squares instead of circles
+                avatarRadius = org.telegram.ui.Nova.NovaTheme.ENABLED ? dp(19) : dp(28);
             }
 
             avatarImage.setRoundRadius(avatarRadius);
@@ -4902,7 +4903,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             canvas.restore();
         }
 
-        if (useSeparator) {
+        if (useSeparator && !org.telegram.ui.Nova.NovaTheme.ENABLED) {
             int left;
             if (fullSeparator || currentDialogFolderId != 0 && archiveHidden && !fullSeparator2 || fullSeparator2 && !archiveHidden) {
                 left = 0;
@@ -5384,6 +5385,9 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 restoreCountTextPaint = true;
             } else {
                 paint = drawCounterMuted || currentDialogFolderId != 0 ? Theme.dialogs_countGrayPaint : Theme.dialogs_countPaint;
+                if (org.telegram.ui.Nova.NovaTheme.ENABLED && paint == Theme.dialogs_countPaint) {
+                    paint = org.telegram.ui.Nova.NovaCells.counterPaint();
+                }
             }
 
             if (countOldLayout == null || unreadCount == 0) {
@@ -5401,6 +5405,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 if (progressFinal != 1f) {
                     canvas.scale(progressFinal, progressFinal, rect.centerX(), rect.centerY());
                 }
+                org.telegram.ui.Nova.NovaCells.prepareCounter(canvas, rect, paint);
 
                 if (drawBubble) {
                     if (counterPath == null || counterPathRect == null || !counterPathRect.equals(rect)) {
@@ -5454,6 +5459,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
 
                 canvas.save();
                 canvas.scale(scale * globalScale, scale * globalScale, rect.centerX(), rect.centerY());
+                org.telegram.ui.Nova.NovaCells.prepareCounter(canvas, rect, paint);
                 if (drawBubble) {
                     if (counterPath == null || counterPathRect == null || !counterPathRect.equals(rect)) {
                         if (counterPathRect == null) {
@@ -6245,8 +6251,37 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
         return super.dispatchTouchEvent(ev);
     }
 
+    /* Nova: a spring press with a soft light from the finger */
+    private final org.telegram.ui.Nova.NovaMotion.Press novaPress = org.telegram.ui.Nova.NovaTheme.ENABLED ? new org.telegram.ui.Nova.NovaMotion.Press(this) : null;
+
+    @Override
+    public void setPressed(boolean pressed) {
+        super.setPressed(pressed);
+        if (novaPress != null) {
+            novaPress.setPressed(pressed);
+        }
+    }
+
+    @Override
+    public void draw(Canvas canvas) {
+        if (novaPress != null && novaPress.isActive()) {
+            final float p = novaPress.getProgress();
+            canvas.save();
+            final float s = novaPress.getScale(0.028f);
+            canvas.scale(s, s, getWidth() / 2f, getHeight() / 2f);
+            org.telegram.ui.Nova.NovaCells.drawPressLight(canvas, getWidth(), getHeight(), novaPress.touchX, novaPress.touchY, p);
+            super.draw(canvas);
+            canvas.restore();
+            return;
+        }
+        super.draw(canvas);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (novaPress != null && event.getAction() == MotionEvent.ACTION_DOWN) {
+            novaPress.setTouch(event.getX(), event.getY());
+        }
         if (rightFragmentOpenedProgress == 0 && !isTopic && !isShareToStoryCell && storyParams.checkOnTouchEvent(event, this)) {
             return true;
         }

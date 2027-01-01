@@ -4274,6 +4274,10 @@ public class ChatActivity extends BaseFragment implements
             }
         };
         avatarContainer.setGlassMode();
+        if (org.telegram.ui.Nova.NovaTheme.ENABLED && chatMode == 0 && !inPreviewMode && !inBubbleMode && !isReport() && startLoadFromDate == 0) {
+            avatarContainer.setNovaIsland(true);
+            actionBar.doNotDrawCenterGlass = true;
+        }
         avatarContainer.allowShorterStatus = true;
         avatarContainer.premiumIconHiddable = true;
         avatarContainer.allowDrawStories = dialog_id < 0 && !isTopic;
@@ -4668,6 +4672,14 @@ public class ChatActivity extends BaseFragment implements
         }
         removingFromParent = false;
         fragmentView = contentView = new ChatActivityFragmentView(context, parentLayout);
+        if (org.telegram.ui.Nova.NovaTheme.ENABLED && parentChatActivity == null && !inPreviewMode && !inBubbleMode
+                && org.telegram.ui.Nova.NovaTheme.useNovaWallpaper(Theme.getActiveTheme(), Theme.getActiveTheme().overrideWallpaper)
+                && (themeDelegate == null || themeDelegate.getCurrentTheme() == null)) {
+            // Nova: a living glow behind the header island, over the clean wallpaper and under the messages
+            novaOrbs = new org.telegram.ui.Nova.NovaBackdropView(context, org.telegram.ui.Nova.NovaBackdropView.MODE_CHAT, false);
+            final int novaIndex = contentView.backgroundView != null ? contentView.indexOfChild(contentView.backgroundView) + 1 : 0;
+            contentView.addView(novaOrbs, novaIndex, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        }
 
         viewPositionWatcher = new ViewPositionWatcher(contentView);
 
@@ -19831,7 +19843,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         private boolean isFullSizeIgnoreInsetsChild(View child) {
-            return child != null && (child == backgroundView
+            return child != null && (child == backgroundView || child == novaOrbs
                 || child == blurredView || child == searchViewPager
                 || child == fireworksOverlay || child == chatActivityFadeView
                 || child == messagesSearchListContainer
@@ -31765,6 +31777,9 @@ public class ChatActivity extends BaseFragment implements
     public void onResume() {
         super.onResume();
         checkShowBlur(false);
+        if (novaOrbs != null) {
+            novaOrbs.setPaused(false);
+        }
         activityResumeTime = System.currentTimeMillis();
         if (wasPaused && currentUser != null && currentUser.bot && chatMode == MODE_DEFAULT) {
             // the chat was kept open (back stack, app in background): the bot's description is not pushed by the server
@@ -31993,6 +32008,9 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onPause() {
         if (channelMembershipMenu != null) channelMembershipMenu.dismissImmediately();
+        if (novaOrbs != null) {
+            novaOrbs.setPaused(true);
+        }
         org.telegram.messenger.FeedReports.pendingLink.left(); // a link cancelled here sends nothing later
         super.onPause();
         scrolling = false;
@@ -45237,6 +45255,9 @@ public class ChatActivity extends BaseFragment implements
     }
 
     public Runnable onThemeChange;
+
+    /** Nova: the glow behind the header (null when a custom wallpaper or chat theme is shown). */
+    private org.telegram.ui.Nova.NovaBackdropView novaOrbs;
 
     public class ThemeDelegate implements Theme.ResourcesProvider, ChatActionCell.ThemeDelegate, MessagePreviewView.ResourcesDelegate {
 

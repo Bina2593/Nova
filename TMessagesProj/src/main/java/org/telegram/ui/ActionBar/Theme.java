@@ -8697,7 +8697,7 @@ public class Theme {
     }
 
     public static int getCurrentColor(int key) {
-        return currentColors.get(key);
+        return org.telegram.ui.Nova.NovaTheme.filter(key, currentColors.get(key));
     }
 
     public static int getColor(int key) {
@@ -8719,10 +8719,11 @@ public class Theme {
         if (!ignoreAnimation && animatingColors != null) {
             int index = animatingColors.indexOfKey(key);
             if (index >= 0) {
-                return animatingColors.valueAt(index);
+                return org.telegram.ui.Nova.NovaTheme.filter(key, animatingColors.valueAt(index));
             }
         }
-        return getColorFromTable(currentColors, key, isDefault);
+        // Nova: the Nova palette over built-in themes
+        return org.telegram.ui.Nova.NovaTheme.filter(key, getColorFromTable(currentColors, key, isDefault));
     }
 
     /**
@@ -9221,6 +9222,14 @@ public class Theme {
     ) {
         BackgroundDrawableSettings settings = new BackgroundDrawableSettings();
         settings.wallpaper = local ? null : wallpaper;
+        if (org.telegram.ui.Nova.NovaTheme.useNovaWallpaper(currentTheme, overrideWallpaper)) {
+            // Nova: a soft mesh gradient instead of the default patterned wallpaper
+            settings.wallpaper = org.telegram.ui.Nova.NovaTheme.createWallpaper(currentTheme.isDark(), previousPhase);
+            settings.isWallpaperMotion = false;
+            settings.isPatternWallpaper = false;
+            settings.isCustomTheme = false;
+            return settings;
+        }
         boolean overrideTheme = (!hasPreviousTheme || isApplyingAccent) && overrideWallpaper != null;
         if (overrideWallpaper != null) {
             settings.isWallpaperMotion = overrideWallpaper.isMotion;

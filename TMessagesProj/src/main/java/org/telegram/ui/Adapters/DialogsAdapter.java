@@ -111,7 +111,8 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
             VIEW_TYPE_GRAY_SECTION = 20,
             VIEW_TYPE_FORWARD_TO_STORIES_CELL = 21,
             VIEW_TYPE_HEADER_3 = 22,
-            VIEW_TYPE_DIALOG_COMMUNITY = 23;
+            VIEW_TYPE_DIALOG_COMMUNITY = 23,
+            VIEW_TYPE_NOVA_PINNED = 24;
 
     private Context mContext;
     private ArchiveHintCell archiveHintCell;
@@ -180,6 +181,44 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
 
     public void onReorderStateChanged(boolean reordering) {
         isReordering = reordering;
+    }
+
+    /* Nova: pinned tiles */
+
+    private final ArrayList<Long> novaPinnedIds = new ArrayList<>();
+    private org.telegram.ui.Nova.NovaPinnedTilesView novaTilesView;
+
+    private boolean novaCollectPinned(ArrayList<TLGen_Dialog> array) {
+        novaPinnedIds.clear();
+        if (!org.telegram.ui.Nova.NovaTheme.ENABLED || parentFragment == null || !parentFragment.novaAllowsPinnedTiles()
+                || dialogsType != DialogsActivity.DIALOGS_TYPE_DEFAULT || folderId != 0 || communityId != 0 || collapsedView || isTransitionSupport || requestPeerType != null) {
+            return false;
+        }
+        for (int k = 0; k < array.size(); k++) {
+            final TLGen_Dialog d = array.get(k);
+            if (d == null || d instanceof TLGen_Dialog_dialogFolder || d instanceof DialogsActivity.DialogsHeader) {
+                continue;
+            }
+            if (!d.pinned) {
+                break;
+            }
+            novaPinnedIds.add(d.id);
+        }
+        if (novaPinnedIds.size() < 2) {
+            novaPinnedIds.clear();
+            return false;
+        }
+        if (novaTilesView != null) {
+            novaTilesView.setDialogs(novaPinnedIds);
+        }
+        return true;
+    }
+
+    /** Nova: the tiles again after a change that did not rebuild the list (unread counts, online status). */
+    public void novaRefreshTiles() {
+        if (novaTilesView != null) {
+            novaTilesView.refresh();
+        }
     }
 
     public int fixPosition(int position) {
@@ -388,6 +427,8 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
             } else {
                 if (viewType == VIEW_TYPE_ARCHIVE_FULLSCREEN) {
                     stableId = 5;
+                } else if (viewType == VIEW_TYPE_NOVA_PINNED) {
+                    stableId = 7;
                 } else {
                     stableId = stableIdPointer++;
                 }
@@ -640,7 +681,7 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
         return viewType != VIEW_TYPE_FLICKER && viewType != VIEW_TYPE_EMPTY && viewType != VIEW_TYPE_DIVIDER &&
                 viewType != VIEW_TYPE_SHADOW && viewType != VIEW_TYPE_HEADER &&
                 viewType != VIEW_TYPE_LAST_EMPTY && viewType != VIEW_TYPE_NEW_CHAT_HINT && viewType != VIEW_TYPE_CONTACTS_FLICKER &&
-                viewType != VIEW_TYPE_REQUIREMENTS && viewType != VIEW_TYPE_REQUIRED_EMPTY && viewType != VIEW_TYPE_STORIES && viewType != VIEW_TYPE_ARCHIVE_FULLSCREEN && viewType != VIEW_TYPE_GRAY_SECTION;
+                viewType != VIEW_TYPE_REQUIREMENTS && viewType != VIEW_TYPE_REQUIRED_EMPTY && viewType != VIEW_TYPE_STORIES && viewType != VIEW_TYPE_ARCHIVE_FULLSCREEN && viewType != VIEW_TYPE_GRAY_SECTION && viewType != VIEW_TYPE_NOVA_PINNED;
     }
 
     private static final int SLOT_SHADOW_BACKGROUND = 101;
@@ -877,6 +918,32 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
             case VIEW_TYPE_FOLDER_UPDATE_HINT:
                 view = new DialogsHintCell(mContext);
                 break;
+            case VIEW_TYPE_NOVA_PINNED: {
+                final DialogsAdapter adapter = this;
+                novaTilesView = new org.telegram.ui.Nova.NovaPinnedTilesView(mContext, currentAccount, new org.telegram.ui.Nova.NovaPinnedTilesView.Delegate() {
+                    @Override
+                    public void onTileClick(long dialogId, View v) {
+                        if (parentFragment != null) {
+                            parentFragment.novaOpenPinned(dialogId, v, adapter);
+                        }
+                    }
+
+                    @Override
+                    public void onTileLongClick(long dialogId, View v) {
+                        if (parentFragment != null) {
+                            parentFragment.novaLongPressPinned(dialogId, v, adapter);
+                        }
+                    }
+
+                    @Override
+                    public boolean isTileSelected(long dialogId) {
+                        return parentFragment != null && parentFragment.novaIsSelected(dialogId);
+                    }
+                });
+                novaTilesView.setDialogs(novaPinnedIds);
+                view = novaTilesView;
+                break;
+            }
             case VIEW_TYPE_STORIES: {
                 view = new View(mContext) {
                     @Override
@@ -935,6 +1002,13 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
 
     @Override
     public void onBindViewHolder(RecyclerView.ViewHolder holder, int i) {
+        if (holder.getItemViewType() == VIEW_TYPE_NOVA_PINNED) {
+            if (holder.itemView instanceof org.telegram.ui.Nova.NovaPinnedTilesView) {
+                novaTilesView = (org.telegram.ui.Nova.NovaPinnedTilesView) holder.itemView;
+                novaTilesView.setDialogs(novaPinnedIds);
+            }
+            return;
+        }
         switch (holder.getItemViewType()) {
             case VIEW_TYPE_FORWARD_TO_STORIES_CELL: {
                 TLGen_Dialog nextDialog = (TLGen_Dialog) getItem(i + 1);
@@ -1837,7 +1911,17 @@ public class DialogsAdapter extends RecyclerListView.SelectionAdapter implements
         }
 
         if (!stopUpdate) {
+            // Nova: pinned chats become the row of big tiles at the top
+            final boolean novaTiles = novaCollectPinned(array);
+            boolean novaTilesAdded = false;
             for (int k = 0; k < array.size(); k++) {
+                if (novaTiles && array.get(k).pinned && !(array.get(k) instanceof TLGen_Dialog_dialogFolder)) {
+                    if (!novaTilesAdded) {
+                        novaTilesAdded = true;
+                        itemInternals.add(new ItemInternal(VIEW_TYPE_NOVA_PINNED));
+                    }
+                    continue;
+                }
                 if (dialogsType == DialogsActivity.DIALOGS_TYPE_ADD_USERS_TO && array.get(k) instanceof DialogsActivity.DialogsHeader) {
                     itemInternals.add(new ItemInternal(VIEW_TYPE_HEADER_2, array.get(k)));
                 } else {

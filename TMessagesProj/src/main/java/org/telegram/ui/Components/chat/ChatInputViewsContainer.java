@@ -264,6 +264,26 @@ public class ChatInputViewsContainer extends FrameLayout implements Theme.Colora
     private final Rect tmpRect = new Rect();
     private final RectF tmpRectF = new RectF();
 
+    /** Nova: the glowing rim of the input pill. */
+    private final org.telegram.ui.Nova.NovaInputGlow novaGlow = org.telegram.ui.Nova.NovaTheme.ENABLED ? new org.telegram.ui.Nova.NovaInputGlow(this) : null;
+    private final android.view.ViewTreeObserver.OnGlobalFocusChangeListener novaFocusListener = (oldFocus, newFocus) -> invalidate();
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (novaGlow != null) {
+            getViewTreeObserver().addOnGlobalFocusChangeListener(novaFocusListener);
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (novaGlow != null) {
+            getViewTreeObserver().removeOnGlobalFocusChangeListener(novaFocusListener);
+        }
+    }
+
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
         underKeyboardBackgroundDrawable.setBounds(
@@ -285,8 +305,15 @@ public class ChatInputViewsContainer extends FrameLayout implements Theme.Colora
         tmpRect.offset(0, blurTop + (int) bubbleInputTranlationY);
 
         blurredBackgroundDrawable.setBounds(tmpRect);
+        if (novaGlow != null && drawInputBackground) {
+            novaGlow.setFocused(hasFocus());
+            novaGlow.drawHalo(canvas, blurredBackgroundDrawable.getPaddedBounds(), blurredBackgroundDrawable.getAlpha() / 255f);
+        }
         if (drawInputBackground)
             blurredBackgroundDrawable.draw(canvas);
+        if (novaGlow != null && drawInputBackground) {
+            novaGlow.drawRim(canvas, blurredBackgroundDrawable.getPaddedBounds(), blurredBackgroundDrawable.getAlpha() / 255f);
+        }
         if (dictationDrawer != null && drawInputBackground) { // [DICTATION] glow above the island's glass, under its content
             dictationDrawer.draw(canvas, blurredBackgroundDrawable.getPaddedBounds());
         }
