@@ -2,7 +2,7 @@ name: Nova build
 
 on:
   push:
-    branches: [ nova ]
+    branches: [ nova, nova-redesign ]
   workflow_dispatch:
 
 concurrency:
